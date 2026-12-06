@@ -2,11 +2,20 @@
 
 Sources:
 - Alpert (1972) ceiling-jet correlations, SFPE Handbook 5th ed. Ch. 14 (unconfined smooth
-  ceiling, steady fire, SI: Q kW, H and r m, dT K, U m/s).
+  ceiling, steady fire, SI: Q kW, H and r m, dT K, U m/s).  Temperature constants 16.9 / 5.38
+  and the r/H = 0.18 switch verified against Evans & Stroup, NBSIR 85-3167 (1985) Eqs. 3-4 and
+  the DETACT-QS listing.  The velocity constants appear in three roundings of the same fit:
+  0.95 / 0.2 (Evans & Stroup, "recast into metric form"), 0.947 / 0.197 x (Q/H)^(1/3) (r/H)^(-5/6)
+  (Johansson et al., Interflam 2013, quoting Alpert), and 0.96 / 0.195 used here (common
+  textbook / NUREG-1805 form; that source not re-read). They differ by <= 2.5 %.
 - NFPA 92 (2021) "Standard for Smoke Control Systems", Ch. 5 / Annex: smoke-layer filling with no
   exhaust (steady and t-squared fires), axisymmetric plume mass flow, plume temperature,
   plugholing limit, minimum separation of exhaust inlets. SI forms. Ranges are checked and
   reported, not silently extrapolated.
+- Verified (Dec 2026) against published worked output: the filling equations reproduce the
+  ASMET example output of Klote, NIST IR 5516 (1994) App. (17.4 m, 1290 s, 10.7 m, 1237 s); plume
+  mass flow, plume temperature/density, plugholing limit and inlet separation reproduce the
+  AtriumCalc v1.1 (ASHRAE, Klote; "same as NFPA 92 5.5.1.1") Appendix A sample output.
 """
 
 from __future__ import annotations
@@ -37,10 +46,10 @@ def alpert_ceiling_jet(Q, H, r, T_amb=Q_(20, "degC")):
             "region": "plume impingement" if x <= 0.18 else "ceiling jet"}
 
 
-def _nfpa92_range(AH2, zH):
+def _nfpa92_range(AH2, zH, lo=0.9, hi=14.0):
     notes = []
-    if not 0.9 <= AH2 <= 14:
-        notes.append(f"A/H^2 = {AH2:.3g} outside the tested range 0.9-14")
+    if not lo <= AH2 <= hi:
+        notes.append(f"A/H^2 = {AH2:.3g} outside the tested range {lo:g}-{hi:g}")
     if zH < 0.2:
         notes.append(f"z/H = {zH:.3g} < 0.2: below the correlation's valid range")
     if zH > 1.0:
@@ -77,14 +86,16 @@ def nfpa92_time_to_height_steady(Q, H, A, z):
 @strict(t_g="s", H="m", A="m**2", t="s")
 def nfpa92_clear_height_t2(t_g, H, A, t):
     """NFPA 92 interface height for a t-squared fire, no exhaust:
-    z/H = 0.91 [t / (t_g^(2/5) H^(4/5) (A/H^2)^(3/5))]^(-1.45);  t_g = growth time to 1055 kW."""
+    z/H = 0.91 [t / (t_g^(2/5) H^(4/5) (A/H^2)^(3/5))]^(-1.45);  t_g = growth time to 1055 kW.
+    Valid for A/H^2 = 1.0-23 (not the 0.9-14 of the steady equation) and z/H >= 0.2 (NFPA 92B /
+    Klote, NIST IR 5516 Sec. 5.2, 1994)."""
     Hm = mag(H, "m")
     AH2 = mag(A, "m**2") / Hm ** 2
     ts = mag(t, "s")
     if ts <= 0:
         return {"z": Q_(Hm, "m"), "z_over_H": 1.0, "notes": []}
     zH = 0.91 * (ts / (mag(t_g, "s") ** 0.4 * Hm ** 0.8 * AH2 ** 0.6)) ** (-1.45)
-    notes = _nfpa92_range(AH2, zH)
+    notes = _nfpa92_range(AH2, zH, 1.0, 23.0)
     zH = min(zH, 1.0)
     return {"z": Q_(zH * Hm, "m"), "z_over_H": zH, "notes": notes}
 

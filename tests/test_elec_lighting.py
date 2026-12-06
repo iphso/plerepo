@@ -153,3 +153,24 @@ def test_tables_1d_helpers():
     with pytest.raises(ValueError):
         tables.interp_linear([0, 10], [0, 1], 11)
     assert tables.interp_linear([0, 10], [0, 1], 11, extrapolate=True) == pytest.approx(1.1)
+
+
+def test_type_a_b_pole_and_equator_conventions():
+    """IESNA LM-63-95 <photometric type>: Type B polar axis = luminaire minor axis (horizontal);
+    Type A polar axis = major axis; Lighting Analysts (AGi32): Type B = Type A turned on its side,
+    V from -90 (nadir) to +90 (zenith) along the equator, aim at (0, 0) (CIE B-beta system).
+    So for Type B the poles (H = +-90) are on the lateral axis and V is the plane angle; for
+    Type A the poles (V = +-90) are on the up axis and H is the plane angle."""
+    up, lat, aim = (0, 1, 0), (1, 0, 0), (0, 0, -1)
+    assert lt.direction_to_angles(2, up) == pytest.approx((90.0, 0.0))       # B: zenith on equator
+    assert lt.direction_to_angles(2, lat)[1] == pytest.approx(90.0)          # B: pole
+    assert lt.direction_to_angles(3, up)[0] == pytest.approx(90.0)           # A: pole
+    assert lt.direction_to_angles(3, lat) == pytest.approx((0.0, 90.0))      # A: equator
+    assert lt.direction_to_angles(2, aim) == pytest.approx((0.0, 0.0))
+    # Type B: constant H is a cone about the lateral axis; constant V a plane through it
+    a, b = math.radians(30), math.radians(40)
+    d = (math.sin(a), math.cos(a) * math.sin(b), -math.cos(a) * math.cos(b))
+    v, h = lt.direction_to_angles(2, d)
+    assert (v, h) == pytest.approx((40.0, 30.0))
+    v, h = lt.direction_to_angles(3, (d[1], d[0], d[2]))    # same point, Type A roles swapped
+    assert (v, h) == pytest.approx((30.0, 40.0))

@@ -85,7 +85,7 @@ def resistance_at_temperature(R_ref, T_ref, T, material="cu") -> "Q_":
 
 @strict(R_dc="ohm/m", f="Hz", d_c="mm", s="mm")
 def skin_proximity(R_dc, f=Q_(60, "Hz"), d_c=None, s=None, ks=1.0, kp=1.0,
-                   arrangement="three") -> dict:
+                   arrangement="three", shaped=False) -> dict:
     """Skin and proximity effect factors, IEC 60287-1-1 2.1.2 and 2.1.4:
         xs^2 = 8 pi f ks 1e-7 / R'      ys = xs^4 / (192 + 0.8 xs^4)       (xs <= 2.8)
         xp^2 = 8 pi f kp 1e-7 / R'      Fp = xp^4 / (192 + 0.8 xp^4)
@@ -94,6 +94,16 @@ def skin_proximity(R_dc, f=Q_(60, "Hz"), d_c=None, s=None, ks=1.0, kp=1.0,
     R' = DC resistance at operating temperature (ohm/m); dc conductor diameter; s centre-to-centre
     spacing. ks = kp = 1 for round stranded (IEC 60287-1-1 Table 2: compact segmental ks=0.435,
     dried/impregnated kp=0.8; check the table). Omit d_c/s for skin effect only.
+    shaped=True: multi-core cable with shaped (sector) conductors, IEC 60287-1-1 2.1.4.1.2 -
+    yp is 2/3 of the round-conductor value, with d_c = dx (diameter of the equivalent circular
+    conductor of equal area and compaction) and s = dx + t (t = insulation thickness between
+    conductors); the caller passes those d_c and s.
+    Skin effect alone (ks = 1) reproduces the classic 60 Hz skin-effect ac/dc ratio table
+    (Okonite Engineering Data Table 1-5, 65 degC, "skin effect only": 350 kcmil Cu 1.009,
+    500 kcmil 1.018, 1000 kcmil 1.067). Those tables - and the Yc data of the IEEE Std 399-1997
+    clause 13.5 duct-bank example (0.018 for 500 kcmil, 0.009 for 350 kcmil 3/C) - neglect the
+    proximity effect; for a 3/C cable the IEC proximity term can double or triple Yc, so compare
+    with ys, not ys + yp, when matching such data.
     Returns {"ys", "yp", "Rac_over_Rdc"}. For cables in magnetic conduit IEC 60287-1-1 2.1.5 and
     the NEC/ICEA practice multiply (ys + yp) by 1.5 (pass the factor via ``magnetic_factor`` of
     ac_resistance)."""
@@ -112,17 +122,20 @@ def skin_proximity(R_dc, f=Q_(60, "Hz"), d_c=None, s=None, ks=1.0, kp=1.0,
             yp = 2.9 * F * ratio ** 2
         else:
             raise ValueError("arrangement: 'three' or 'two'")
+        if shaped:
+            yp *= 2.0 / 3.0
     return {"ys": ys, "yp": yp, "Rac_over_Rdc": 1 + ys + yp}
 
 
 @strict(R_dc_ref="ohm/m", T_ref="degC", T="degC", f="Hz", d_c="mm", s="mm")
 def ac_resistance(R_dc_ref, T_ref, T, material="cu", f=Q_(60, "Hz"), d_c=None, s=None,
-                  ks=1.0, kp=1.0, arrangement="three", magnetic_factor=1.0) -> dict:
+                  ks=1.0, kp=1.0, arrangement="three", magnetic_factor=1.0,
+                  shaped=False) -> dict:
     """AC resistance at operating temperature: Rac = Rdc(T) (1 + m (ys + yp)) (IEC 60287-1-1
     Eq. 1; m = magnetic_factor, 1.5 for cables in steel conduit/pipe). Returns
     {"R_ac", "R_dc", "ys", "yp", "Yc"} with Yc = m (ys + yp) (Neher-McGrath Ycs + Ycp)."""
     rdc = resistance_at_temperature(R_dc_ref, T_ref, T, material)
-    sp = skin_proximity(rdc, f, d_c, s, ks, kp, arrangement)
+    sp = skin_proximity(rdc, f, d_c, s, ks, kp, arrangement, shaped)
     yc = magnetic_factor * (sp["ys"] + sp["yp"])
     return {"R_ac": (rdc * (1 + yc)).to("ohm/m"), "R_dc": rdc, "ys": sp["ys"], "yp": sp["yp"],
             "Yc": yc}

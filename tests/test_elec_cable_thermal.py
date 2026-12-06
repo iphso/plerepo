@@ -123,3 +123,31 @@ def test_temperature_correction_factor():
 def test_units_strict():
     with pytest.raises(UnitsError):
         ct.earth_resistance(0.9, "1 m", "100 mm")
+
+
+@pytest.mark.parametrize("r25,ratio", [(30.8, 1.009), (21.6, 1.018), (14.4, 1.039), (10.8, 1.067)])
+def test_skin_effect_matches_okonite_table(r25, ratio):
+    """Okonite Engineering Data for Copper and Aluminum Conductor Electrical Cables (EHB 2025),
+    Table 1-5 'ac/dc resistance ratios ... 60 Hertz (65 degC)', column 1 standard copper
+    conductor, skin effect only (https://www.okonite.com/media/catalog/product/files/EHB_2025.pdf):
+    350 kcmil 1.009, 500 kcmil 1.018, 750 kcmil 1.039, 1000 kcmil 1.067. DC resistance at 25 degC
+    for Class B Cu (ICEA): 0.0308, 0.0216, 0.0144, 0.0108 ohm/1000 ft."""
+    ac = ct.ac_resistance(Q_(r25, "microohm/ft"), "25 degC", "65 degC", f="60 Hz")
+    assert 1 + ac["ys"] == pytest.approx(ratio, abs=0.001)
+
+
+def test_ieee399_yc_is_skin_effect_only():
+    """IEEE Std 399-1997 clause 13.5 (Figure 13-4(a)) lists Yc = 0.018 (500 kcmil) and 0.009
+    (350 kcmil) for 15 kV 3/C Cu cables: these are the skin-effect-only ac/dc ratios of the
+    standard 60 Hz table (65 degC) - proximity effect is neglected. With the IEC 60287-1-1
+    proximity term for a 3/C geometry (dc ~ 0.81 in, s = dc + 2 x 0.22 in insulation) Yc is
+    two to three times as large (~0.04-0.05 depending on the assumed spacing)."""
+    for r25, yc in ((21.6, 0.018), (30.8, 0.009)):
+        ac = ct.ac_resistance(Q_(r25, "microohm/ft"), "25 degC", "65 degC")
+        assert ac["ys"] == pytest.approx(yc, abs=0.0006)
+    full = ct.ac_resistance(Q_(21.6, "microohm/ft"), "25 degC", "65 degC", d_c="0.813 inch",
+                            s="1.253 inch")
+    assert full["yp"] > 0.8 * full["ys"]
+    shaped = ct.ac_resistance(Q_(21.6, "microohm/ft"), "25 degC", "65 degC", d_c="0.813 inch",
+                              s="1.253 inch", shaped=True)
+    assert shaped["yp"] == pytest.approx(full["yp"] * 2 / 3)     # IEC 60287-1-1 2.1.4.1.2

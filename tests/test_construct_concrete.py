@@ -7,8 +7,10 @@ Sources:
   Arrhenius age-conversion factor at 30 degC with Q = 5000 K is 1.755 (two methods: closed form).
 - ACI 209R-92 Eq. 2-1 / Table 2.2.1: 7-day ratio 7/(4 + 0.85 x 7) = 0.70 (moist-cured Type I).
 - fib Model Code 2010 Eq. 5.1-51: beta_cc(7 d, s = 0.25) = exp(0.25 (1 - 2)) = 0.7788.
-- ACI 347R-14 Eqs. 4.2.2.1a / 4.2.2.2a / 4.2.2.2b, US customary vs the independent SI
-  equations (the standard gives both; they agree to < 0.5 %).
+- ACI 347R-14 Eqs. 4.2.2.1a(a)/(b)/(c), US customary vs the independent SI Eqs. 4.2.2.1b(a)/(b)/(c)
+  (the standard gives both; they agree to < 0.5 %); clause, equation and table numbers and the
+  Table 4.2.2.1a(b) Cc values checked against the ACI excerpt
+  https://www.concrete.org/Portals/0/Files/PDF/CEU-347R-14.pdf (pp. 7-9).
 - Grundy & Kabaila (1963): two levels of shores, shores-only cycle -> maximum slab load 2.25 D;
   traced by hand stage by stage below.
 """
@@ -96,10 +98,10 @@ def test_stripping_check_and_strike_day():
 def test_formwork_pressure_us_equations():
     w1 = fw.formwork_pressure("wall", Q_(5, "ft/hour"), Q_(70, "degF"), Q_(12, "ft"))
     assert w1["Cmax"].magnitude == pytest.approx(150 + 9000 * 5 / 70)
-    assert "4.2.2.2a" in w1["equation"]
+    assert "4.2.2.1a(b)" in w1["equation"]
     w2 = fw.formwork_pressure("wall", Q_(10, "ft/hour"), Q_(70, "degF"), Q_(20, "ft"))
-    assert w2["Cmax"].magnitude == pytest.approx(1170.0) and "4.2.2.2b" in w2["equation"]
-    # same R < 7 but taller than 14 ft -> Eq. 4.2.2.2b
+    assert w2["Cmax"].magnitude == pytest.approx(1170.0) and "4.2.2.1a(c)" in w2["equation"]
+    # same R < 7 but taller than 14 ft -> Eq. 4.2.2.1a(c)
     w3 = fw.formwork_pressure("wall", Q_(5, "ft/hour"), Q_(70, "degF"), Q_(16, "ft"))
     assert w3["Cmax"].magnitude == pytest.approx(150 + 43400 / 70 + 2800 * 5 / 70)
     # column capped at hydrostatic
@@ -114,9 +116,11 @@ def test_formwork_pressure_us_equations():
 @pytest.mark.parametrize("el,R,T,h", [("wall", 5, 70, 12), ("wall", 10, 70, 20), ("column", 4, 60, 12),
                                       ("wall", 12, 50, 18)])
 def test_formwork_pressure_si_agrees(el, R, T, h):
-    us = fw.formwork_pressure(el, Q_(R, "ft/hour"), Q_(T, "degF"), Q_(h, "ft"))
+    # 145 pcf = 2323 kg/m3: Cw = 1.0 in both columns of Table 4.2.2.1a(c) (150 pcf = 2403 kg/m3
+    # falls just above the SI 2400 kg/m3 limit, so the SI table gives Cw = 1.036 there)
+    us = fw.formwork_pressure(el, Q_(R, "ft/hour"), Q_(T, "degF"), Q_(h, "ft"), w=Q_(145, "lb/ft**3"))
     si = fw.formwork_pressure_si(el, Q_(R, "ft/hour").to("m/hour"), Q_(T, "degF").to("degC"), Q_(h, "ft").to("m"),
-                                 w=Q_(150, "lb/ft**3").to("kg/m**3"))
+                                 w=Q_(145, "lb/ft**3").to("kg/m**3"))
     assert si["Cmax"].to("psf").magnitude == pytest.approx(us["Cmax"].magnitude, rel=0.005)
 
 
@@ -128,6 +132,21 @@ def test_cw_cc_tables():
     assert fw.cc_factor("I") == 1.0 and fw.cc_factor("III", retarder=True) == 1.2
     assert fw.cc_factor("I", fly_ash_pct=25) == 1.2 and fw.cc_factor("I", fly_ash_pct=25, retarder=True) == 1.4
     assert fw.cc_factor("I", slag_pct=75) == 1.4
+    # ACI 347R-14 Table 4.2.2.1a(b): >= 70 % slag or >= 40 % fly ash -> 1.4 without, 1.5 with retarder
+    assert fw.cc_factor("I", slag_pct=75, retarder=True) == 1.5
+    assert fw.cc_factor("I", fly_ash_pct=40) == 1.4 and fw.cc_factor("I", slag_pct=70, retarder=True) == 1.5
+    # SI Cw column of Table 4.2.2.1a(c)
+    si = fw.formwork_pressure_si("wall", Q_(1, "m/hour"), Q_(30, "degC"), Q_(3, "m"), w=Q_(2000, "kg/m**3"))
+    assert si["Cmax"].magnitude == pytest.approx(max(0.80, 0.5 * (1 + 2000 / 2320)) * 30)
+
+
+def test_aci347r14_horizontal_load_4232():
+    """ACI 347R-14 4.2.3.2 (CEU-347R-14 excerpt p. 9): elevated floor formwork horizontal load not
+    less than 100 lb/linear ft of floor edge or 2 percent of total dead load, whichever is greater."""
+    a = fw.formwork_lateral_load(dead_load=Q_(200, "kip"), edge_length=Q_(30, "ft"))
+    assert a["H"].to("lbf").magnitude == pytest.approx(4000) and a["governs"] == "notional"
+    b = fw.formwork_lateral_load(dead_load=Q_(100, "kip"), edge_length=Q_(30, "ft"))
+    assert b["H"].to("lbf").magnitude == pytest.approx(3000) and b["governs"] == "edge_minimum"
 
 
 def test_slab_design_load_and_lateral():
@@ -188,3 +207,26 @@ def test_shoring_sequence_stiffness_weighting():
     # strip level 1 (2D) shared 2:1 by floors 1 and 2
     assert r["history"][2]["slabs"][1] == pytest.approx(4 / 3)
     assert r["history"][2]["slabs"][2] == pytest.approx(2 / 3)
+
+
+# Published Grundy-Kabaila maxima: Concrete Construction Engineering Handbook, 2nd ed. (Nawy, ed.,
+# CRC 2008), Ch. 8 "Construction Loading in High-Rise Buildings", Table 8.1 (Grundy and Kabaila
+# 1963: m = 2 -> 2.25, m = 3 -> 2.36, m = 4 -> 2.43, converged 2.00) and Table 8.2 (after Lasisi
+# and Ng, Concrete Int. 1(2) 1979). Kajewski & Hampson (QUT eprint 4051) reproduce the classic
+# three-level example as 2.37 (64/27 = 2.370 exactly with equal slab stiffness).
+@pytest.mark.parametrize("m,r,slab,prop", [
+    (2, 0, 2.25, 2.0), (3, 0, 2.36, 3.0), (4, 0, 2.43, None),
+    (1, 1, 1.50, 1.0), (1, 2, 1.34, 1.0), (1, 3, 1.25, 1.0), (1, 4, 1.20, 1.0), (1, 5, 1.17, 1.0),
+    (2, 1, 1.83, 2.0), (3, 1, 2.10, 3.0)])
+def test_grundy_kabaila_published_maxima(m, r, slab, prop):
+    res = fw.shoring_cycle(m, r, 24)
+    assert res["max_slab_ratio"] == pytest.approx(slab, abs=0.015)
+    if prop is not None:
+        assert res["max_shore_ratio"] == pytest.approx(prop, abs=0.01)
+
+
+@pytest.mark.parametrize("m", [2, 3])
+def test_grundy_kabaila_converged_upper_floors(m):
+    # Handbook Table 8.1 / 8.2: converged maximum slab ratio 2.00 for shores-only cycles
+    h = fw.shoring_cycle(m, 0, 24)["history"]
+    assert max(max(st["slabs"].values()) for st in h[-3 * 2:]) == pytest.approx(2.0, abs=0.01)

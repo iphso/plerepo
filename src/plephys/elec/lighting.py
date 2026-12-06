@@ -27,8 +27,17 @@ Angle conventions (luminaire local frame: x = H 0 deg, y = H 90 deg, z = up):
     H = asin(d.lateral).
     Type A: polar axis is the "up" axis; H = atan2(d.lateral, d.aim), V = asin(d.up).
   If only 0..90 (non-negative) angles are given, symmetry about 0 is assumed (|H|, |V|).
-  Type A/B mapping follows the IES definitions as described in IES LM-75; verify against the
-  data's documentation when the aiming convention matters.
+  Basis: IESNA LM-63-95 <photometric type> text (as quoted on the Radiance discourse, "IES file
+  fun"): Type B "polar axis of the luminaire coincides with the minor axis (width)" i.e. is
+  horizontal; Type A "polar axis coincides with the major axis" (vertical for the aimed frame
+  used here); Lighting Analysts (AGi32) "Type B is a Type A coordinate system turned on its side
+  (polar axis horizontal)", vertical angles -90 (nadir) .. +90 (zenith) along the equator, aim
+  at (0, 0) - i.e. the CIE B-beta system (B-planes rotate about the horizontal axis). This module
+  therefore takes V as the plane (longitude) angle and H as the latitude for Type B, and the
+  reverse for Type A. Radiance ies2rad (source.cal srcB_vert/srcB_horiz) uses atan2 for both
+  angles (an approximation) and the Rust 'eulumdat' crate swaps the roles; the sign of H (which
+  side is +) is NOT fixed by LM-63 - UNVERIFIED, check the file's documentation when the
+  lateral asymmetry matters.
 
 Point illuminance (inverse-square cosine law, IES Lighting Handbook 10th ed. ch. 9):
     E = I(theta, psi) cos(incidence) / d^2

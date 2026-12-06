@@ -27,6 +27,11 @@ Edition differences handled (``edition="7-16"`` or ``"7-22"``):
   terrain by 2x", removed: Kzt now applies even with upwind features of similar height) per
   the SEAOG 2025 and ICC 2024 7-22 change summaries; neither reports a change to the Eq 26.8-1
   form or the Fig 26.8-1 parameters, but those values are UNVERIFIED vs ASCE 7-22 text.
+  Caution: FEMA "Highlights of Significant Changes to the Wind Load Provisions of ASCE 7-22"
+  (Aug 2022) lists "Adjustments to the topographic multiplier, Kzt (Section 26.8)" without
+  detail, and the ICC slide says only "updated"; a Dec 2026 search found no public source
+  quoting the 7-22 Fig 26.8-1 table, so parameter changes cannot be ruled out - for 7-22 work
+  check K1/(H/Lh), gamma and mu against the standard.
 
 Pressure coefficient tables that change with edition (GCp roof zones, GCpf) are passed in by
 the caller. Units: V mph (or any speed), heights ft, pressures psf.
@@ -119,7 +124,8 @@ def kzt(shape: str, H, Lh, x, z, exposure: str, upwind: bool | None = None) -> d
     This is the Fig 26.8-1 procedure of ASCE 7-05/7-10/7-16 (checked against the 7-10
     Fig 26.8-1 table).  ASCE 7-22: the published change summaries (SEAOG 2025, ICC 2024) report
     only the 26.8.1 applicability change (isolation / 2x-protrusion conditions removed); the
-    Fig 26.8-1 parameters are UNVERIFIED vs ASCE 7-22 text.
+    Fig 26.8-1 parameters are UNVERIFIED vs ASCE 7-22 text (FEMA's 7-22 wind fact sheet
+    lists unspecified "adjustments" to Kzt; see module docstring).
     ``applies`` reports the H/Lh >= 0.2 and H >= 15 ft (C/D) / 60 ft (B) conditions (present
     in both editions); the 7-16 isolation/unobstructed conditions are the caller's check and do
     not exist in 7-22.  Nothing is enforced.

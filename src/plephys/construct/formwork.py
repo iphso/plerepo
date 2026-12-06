@@ -2,22 +2,25 @@
 formwork design loads, shore-grid selection from a catalogue, and load distribution between
 slabs, shores and reshores during construction (Grundy-Kabaila simplified method).
 
-ACI 347R-14 Sec. 4.2.2 (US customary; SI in brackets):
-* hydrostatic (always valid upper bound):  p = w h
-* columns (no plan dimension > 6.5 ft, vertical placement):      Eq. 4.2.2.1a
-      Cmax = Cw Cc [150 + 9000 R / T]                psf  [Cw Cc (7.2 + 785 R/(T + 17.8)) kPa]
-  minimum 600 Cw psf [30 Cw kPa], maximum w h
-* walls, R < 7 ft/h and placement height <= 14 ft:  Eq. 4.2.2.2a = same as columns
-* walls, R < 7 ft/h and height > 14 ft, and all walls with 7 <= R <= 15 ft/h:  Eq. 4.2.2.2b
-      Cmax = Cw Cc [150 + 43,400 / T + 2800 R / T]   [Cw Cc (7.2 + 1156/(T + 17.8) + 244 R/(T + 17.8))]
-  same minimum and maximum; walls with R > 15 ft/h, SCC, slump > 7 in or internal vibration
-  deeper than 4 ft below the concrete surface: hydrostatic w h.
-* Table 4.2.2.1a unit weight coefficient Cw: w < 140 pcf: 0.5 (1 + w/145) but >= 0.80;
-  140-150 pcf: 1.0; w > 150 pcf: w / 145.
-* Table 4.2.2.1b chemistry coefficient Cc: Types I, II, III without retarder 1.0; with
-  retarder 1.2; other types/blends < 70 % slag or < 40 % fly ash without retarder 1.2, with
-  retarder 1.4; blends with > 70 % slag or > 40 % fly ash 1.4.  ("Retarder" includes any
-  admixture that delays setting: retarding water reducers, mid- and high-range water reducers.)
+ACI 347R-14 Sec. 4.2.2.1 (inch-pound 4.2.2.1a, SI 4.2.2.1b; equation selection by Table
+4.2.2.1a(a) / 4.2.2.1b).  Clause/equation/table numbers checked against the ACI excerpt
+https://www.concrete.org/Portals/0/Files/PDF/CEU-347R-14.pdf (pp. 7-9):
+* hydrostatic (always valid upper bound):  CCP = w h                         Eq. 4.2.2.1a(a)
+* columns (no plan dimension > 6.5 ft), any rate:                            Eq. 4.2.2.1a(b)
+      CCPmax = Cc Cw [150 + 9000 R / T]            psf  [Cc Cw (7.2 + 785 R/(T + 17.8)) kPa, 4.2.2.1b(b)]
+  "with a minimum of 600Cw lb/ft2 [30Cw kPa], but in no case greater than wh"
+* walls <= 14 ft tall with R < 7 ft/h:  Eq. 4.2.2.1a(b) (same as columns)
+* walls > 14 ft tall with R < 7 ft/h, and all walls with 7 <= R <= 15 ft/h:  Eq. 4.2.2.1a(c)
+      CCPmax = Cc Cw [150 + 43,400 / T + 2800 R / T]   [Cc Cw (7.2 + 1156/(T + 17.8) + 244 R/(T + 17.8)), 4.2.2.1b(c)]
+  same minimum (600 Cw psf) and maximum (w h); walls with R > 15 ft/h, slump > 7 in, or
+  internal vibration deeper than 4 ft: hydrostatic w h; SCC: full liquid head (4.2.2.2).
+* Table 4.2.2.1a(c) unit weight coefficient Cw: w < 140 pcf: 0.5 (1 + w/145) but >= 0.80;
+  140-150 pcf: 1.0; w > 150 pcf: w / 145  [SI: rho < 2240: 0.5 (1 + rho/2320) >= 0.80;
+  2240-2400: 1.0; > 2400: rho/2320].
+* Table 4.2.2.1a(b) chemistry coefficient Cc: Types I, II, III, no slag/fly ash: 1.0 (no
+  retarder) / 1.2 (retarder); any type with < 70 % slag or < 40 % fly ash: 1.2 / 1.4; any type
+  with >= 70 % slag or >= 40 % fly ash: 1.4 / 1.5.  ("Retarder" includes any admixture that
+  delays setting: retarding water reducers, mid- and high-range water reducers.)
 
 Grundy & Kabaila (1963), "Construction loads on slabs with shored formwork in multistory
 buildings", ACI Journal 60(12); summarised in ACI 347.2R-17 Ch. 4: shores and reshores are
@@ -38,7 +41,7 @@ from ..units import Q_, mag, require, strict
 
 @strict(w="lb/ft**3")
 def cw_factor(w) -> float:
-    """Unit weight coefficient Cw, ACI 347R-14 Table 4.2.2.1a (w as density, e.g. 145 pcf):
+    """Unit weight coefficient Cw, ACI 347R-14 Table 4.2.2.1a(c) (w as density, e.g. 145 pcf):
     w < 140 pcf: 0.5 (1 + w/145) >= 0.80;  140 <= w <= 150: 1.0;  w > 150: w/145."""
     W = mag(w, "pcf")
     if W < 140 - 1e-6:
@@ -49,14 +52,14 @@ def cw_factor(w) -> float:
 
 
 def cc_factor(cement: str = "I", retarder: bool = False, slag_pct: float = 0.0, fly_ash_pct: float = 0.0) -> float:
-    """Chemistry coefficient Cc, ACI 347R-14 Table 4.2.2.1b.
+    """Chemistry coefficient Cc, ACI 347R-14 Table 4.2.2.1a(b).
 
     cement "I", "II", "III" (or "I/II") with no SCM: 1.0, or 1.2 with a retarder; any other
-    type or a blend: 1.2 (1.4 with retarder), and 1.4 for blends containing more than 70 %
-    slag or more than 40 % fly ash.  Set ``retarder`` for any set-retarding admixture
+    type or a blend: 1.2 (1.4 with retarder); blends with >= 70 % slag or >= 40 % fly ash:
+    1.4 (1.5 with retarder).  Set ``retarder`` for any set-retarding admixture
     (including water reducers that retard)."""
-    if slag_pct > 70 or fly_ash_pct > 40:
-        return 1.4
+    if slag_pct >= 70 or fly_ash_pct >= 40:
+        return 1.5 if retarder else 1.4
     plain = str(cement).upper().replace("TYPE", "").strip() in {"I", "II", "III", "I/II", "I-II"}
     if plain and slag_pct == 0 and fly_ash_pct == 0:
         return 1.2 if retarder else 1.0
@@ -66,7 +69,7 @@ def cc_factor(cement: str = "I", retarder: bool = False, slag_pct: float = 0.0, 
 @strict(R="ft/hour", T="degF", h="ft", w="lb/ft**3")
 def formwork_pressure(element: str, R, T, h, w=Q_(150, "pcf"), Cc: float = 1.0, Cw: float | None = None,
                       hydrostatic: bool = False, plan_dimension=None) -> dict:
-    """Maximum lateral pressure of fresh concrete on vertical formwork, ACI 347R-14 4.2.2.
+    """Maximum lateral pressure of fresh concrete on vertical formwork, ACI 347R-14 4.2.2.1a.
 
     element "column" or "wall"; R rate of rise (ft/h), T concrete temperature at placement,
     h placement height (depth of fluid concrete), w concrete density (pcf, i.e. lb/ft**3 mass
@@ -86,13 +89,13 @@ def formwork_pressure(element: str, R, T, h, w=Q_(150, "pcf"), Cc: float = 1.0, 
     if hydrostatic:
         p, eq = hyd, "hydrostatic w h"
     elif el == "column":
-        p, eq = cw * Cc * (150 + 9000 * Rr / TT), "Eq. 4.2.2.1a (column)"
+        p, eq = cw * Cc * (150 + 9000 * Rr / TT), "Eq. 4.2.2.1a(b) (column)"
     elif Rr > 15:
         p, eq = hyd, "hydrostatic (wall, R > 15 ft/h)"
     elif Rr < 7 and H <= 14:
-        p, eq = cw * Cc * (150 + 9000 * Rr / TT), "Eq. 4.2.2.2a (wall, R < 7 ft/h, h <= 14 ft)"
+        p, eq = cw * Cc * (150 + 9000 * Rr / TT), "Eq. 4.2.2.1a(b) (wall, R < 7 ft/h, h <= 14 ft)"
     else:
-        p, eq = cw * Cc * (150 + 43400 / TT + 2800 * Rr / TT), "Eq. 4.2.2.2b (wall)"
+        p, eq = cw * Cc * (150 + 43400 / TT + 2800 * Rr / TT), "Eq. 4.2.2.1a(c) (wall)"
     pmin = 600 * cw
     if not eq.startswith("hydrostatic"):
         p = max(p, pmin)
@@ -105,13 +108,20 @@ def formwork_pressure(element: str, R, T, h, w=Q_(150, "pcf"), Cc: float = 1.0, 
 @strict(R="m/hour", T="degC", h="m", w="kg/m**3")
 def formwork_pressure_si(element: str, R, T, h, w=Q_(2400, "kg/m**3"), Cc: float = 1.0,
                          Cw: float | None = None, hydrostatic: bool = False) -> dict:
-    """ACI 347R-14 4.2.2 in SI: column / wall (R < 2.1 m/h, h <= 4.2 m)
-    Cmax = Cw Cc (7.2 + 785 R/(T + 17.8)) kPa; wall otherwise (R <= 4.5 m/h)
+    """ACI 347R-14 4.2.2.1b (SI): column / wall (R < 2.1 m/h, h <= 4.2 m) Eq. 4.2.2.1b(b)
+    Cmax = Cw Cc (7.2 + 785 R/(T + 17.8)) kPa; wall otherwise (R <= 4.5 m/h) Eq. 4.2.2.1b(c)
     Cmax = Cw Cc (7.2 + 1156/(T + 17.8) + 244 R/(T + 17.8)); min 30 Cw kPa, max rho g h.
-    Cw from Table 4.2.2.1a with w converted to pcf."""
+    Cw from the SI column of Table 4.2.2.1a(c) (thresholds 2240 / 2400 kg/m3, 2320 kg/m3)."""
     Rr, TT, H = mag(R, "m/hour"), mag(T, "degC"), mag(h, "m")
     rho = mag(w, "kg/m**3")
-    cw = cw_factor(w) if Cw is None else float(Cw)
+    if Cw is not None:
+        cw = float(Cw)
+    elif rho < 2240 - 1e-6:
+        cw = max(0.80, 0.5 * (1 + rho / 2320.0))
+    elif rho <= 2400 + 1e-6:
+        cw = 1.0
+    else:
+        cw = rho / 2320.0
     hyd = rho * 9.80665 * H / 1000.0
     el = element.lower()
     if hydrostatic:
@@ -131,7 +141,7 @@ def formwork_pressure_si(element: str, R, T, h, w=Q_(2400, "kg/m**3"), Cc: float
 @strict(thickness="inch", unit_weight="lbf/ft**3", formwork="psf", live="psf", other="psf")
 def slab_form_design_load(thickness, unit_weight=Q_(150, "pcf_f"), formwork=Q_(10, "psf"),
                           live=Q_(50, "psf"), other=Q_(0, "psf"), minimum_total=None) -> dict:
-    """Vertical design load on slab formwork / shoring, ACI 347R-14 4.2.1.2-4.2.1.3:
+    """Vertical design load on slab formwork / shoring, ACI 347R-14 4.2.1:
     dead = concrete (unit weight x thickness) + formwork; construction live load 50 psf
     (75 psf where motorized carts are used); ``other`` for protective decks, stored material
     etc.  ACI 347R-14 sets a minimum combined dead + live of 100 psf (125 psf with motorized
@@ -148,8 +158,12 @@ def slab_form_design_load(thickness, unit_weight=Q_(150, "pcf_f"), formwork=Q_(1
 def formwork_lateral_load(dead_load=None, fraction: float = 0.02, edge_length=None,
                           minimum_per_ft=Q_(100, "lbf/ft"), wind_pressure=None, exposed_area=None) -> dict:
     """Horizontal design load for slab formwork / shoring bracing: the greatest of
-    ``fraction`` x total dead (vertical) load supported (ACI 347R-14 4.2.3: 2 percent),
-    ``minimum_per_ft`` x slab edge length (100 lb/ft), and wind pressure x exposed area.
+    ``fraction`` x total dead (vertical) load supported (ACI 347R-14 4.2.3.2, elevated floor
+    formwork: 2 percent of total dead load), ``minimum_per_ft`` x slab edge length (4.2.3.2:
+    100 lb/linear ft [1.5 kN/m] of floor edge), and wind pressure x exposed area (4.2.3.1:
+    ASCE/SEI 7 with the ASCE/SEI 37 reduction, or the local code lateral wind pressure but not
+    less than 15 psf).  Wall/column form bracing (4.2.3.3): 100 lb/linear ft of wall length or
+    column width applied at the top (use edge_length = wall length).
     Pass only the terms the governing document uses (set minimum_per_ft=0 to drop it)."""
     cands = {}
     if dead_load is not None:
@@ -374,6 +388,14 @@ def shoring_cycle(n_shored: int, n_reshored: int = 0, n_floors: int = 8, slab_lo
     then, once n_shored shore levels are in place, the lowest shore level is stripped and (if
     n_reshored > 0) immediately reshored, and the lowest reshore level beyond n_reshored is
     removed.  With n_reshored = 0 this is Grundy-Kabaila's shores-only sequence.
+    Checked against Concrete Construction Engineering Handbook 2nd ed. Ch. 8 Tables 8.1-8.2
+    (Grundy-Kabaila 1963; Lasisi & Ng 1979): shores-only maxima 2.25 (2 levels), 2.37 (3; the
+    handbook prints 2.36), 2.44 (4; printed 2.43), converged 2.00; 1+1..1+5, 2+1 and 3+1
+    agree within 0.01.  For 2+2 and more reshores (and 3+2 and up) this sequence gives a
+    constant 1.875 / 2.03 where Table 8.2 lists 1.75-1.55 / 1.97-1.77: the published values
+    depend on Lasisi & Ng's stripping / reshore-removal order (not reproduced here) and here
+    reshores lift off in tension (see ``warnings``) -- build the exact sequence with
+    ``shoring_sequence`` when a task specifies it.
     Loads are multiples of the slab self weight when slab_load = 1.  Returns the
     ``shoring_sequence`` result plus the generated operations."""
     if n_shored < 1:

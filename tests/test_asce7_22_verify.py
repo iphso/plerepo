@@ -61,10 +61,16 @@ def test_windward_7_22_truncation_options():
     assert not lit["cap_at_hc"]
 
 
-def test_hd_7_22_lu_floor_switch():
+def test_hd_7_22_no_lu_floor():
+    # Prose Engineering, citing ASCE 7-22 Commentary C7.7: Eq 7.6-1 "no longer needs the old
+    # 20 ft minimum lu"; SnowDrifts.jl 7-22 branch likewise applies none.
     a = sn.drift_height(Q_(30, "psf"), Q_(10, "ft"), "7-22", W2=0.5)
-    b = sn.drift_height(Q_(30, "psf"), Q_(10, "ft"), "7-22", W2=0.5, lu_min=0)
-    assert mag(a, "ft") > mag(b, "ft") > 0
+    g = mag(sn.snow_density(Q_(30, "psf")), "pcf_f")
+    assert mag(a, "ft") == pytest.approx(1.5 * math.sqrt(30**0.74 * 10**0.7 * 0.5**1.7 / g))
+    b = sn.drift_height(Q_(30, "psf"), Q_(10, "ft"), "7-22", W2=0.5, lu_min=20)
+    assert mag(b, "ft") > mag(a, "ft") > 0
+    # 7-16 Fig 7.6-1 keeps its lu >= 20 ft rule by default
+    assert sn.drift_height(Q_(30, "psf"), Q_(10, "ft")) == sn.drift_height(Q_(30, "psf"), Q_(20, "ft"))
 
 
 # ASCE 7-22 Table 26.10-1 values (ICC slides, 7-22 column; D row unchanged from 7-16)

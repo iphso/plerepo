@@ -189,6 +189,10 @@ def test_rigging():
 
 
 def test_construction_wind():
+    # ASCE/SEI 37-14 6.2.1 construction-period factors (< 6 wk 0.75, 6 wk-1 yr 0.8, 1-2 yr 0.85,
+    # 2-5 yr 0.9) as quoted by S.K. Ghosh Associates,
+    # https://www.skghoshassociates.com/blog/wind-loads-on-temporary-structures/
+    assert t.asce37_wind_factor(Q_(3, "year")) == 0.90
     assert t.asce37_wind_factor(Q_(4, "week")) == 0.75
     assert t.asce37_wind_factor(Q_(6, "week")) == 0.80
     assert t.asce37_wind_factor(Q_(18, "month")) == 0.85

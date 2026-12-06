@@ -15,8 +15,10 @@ a bare 'psi' is ABSOLUTE.
 - Combustion: excess air from flue O2 (dry): EA = O2/(20.9 - O2); from CO2:
   EA = CO2_max/CO2 - 1; stoichiometric air for CxHy (x + y/4) * 4.76 mol air/mol fuel; Siegert
   stack-loss formula qA = (t_flue - t_air)(A2/(21 - O2) + B) [%] with fuel coefficients
-  (German 1. BImSchV Anlage III: natural gas A2 = 0.66, B = 0.009; fuel oil A2 = 0.68, B = 0.007;
-  LPG A2 = 0.63, B = 0.008)
+  (German 1. BImSchV 2010, Anlage 2 Nr. 3.4.1 -- formerly Anlage III of the 1988 ordinance --
+  verified against the gesetze-im-internet.de text: Heizoel EL / vegetable oils A = 0.68,
+  B = 0.007; gases of the public gas supply (natural gas) 0.66, 0.009; LPG and LPG-air 0.63, 0.008;
+  coke-oven gas 0.60, 0.011)
   -- coefficients are overridable inputs; combustion efficiency = 100 - qA.
 """
 
@@ -189,14 +191,16 @@ def stoichiometric_air(C: float, H: float, excess_air: float = 0.0) -> dict:
             "H2O_mol_per_mol": y / 2}
 
 
-SIEGERT = {"natural_gas": (0.66, 0.009), "fuel_oil": (0.68, 0.007), "propane": (0.63, 0.008)}
+#: 1. BImSchV (2010) Anlage 2 Nr. 3.4.1 (A, B) per fuel.
+SIEGERT = {"natural_gas": (0.66, 0.009), "fuel_oil": (0.68, 0.007), "propane": (0.63, 0.008),
+           "coke_oven_gas": (0.60, 0.011)}
 
 
 @strict(T_flue="degC", T_air="degC")
 def stack_loss_siegert(T_flue, T_air, O2_dry_percent: float, fuel: str = "natural_gas",
                        A2: float | None = None, B: float | None = None) -> dict:
     """Siegert flue-gas (sensible) loss qA = (t_flue - t_air) [A2/(21 - O2) + B]  [% of input],
-    temperatures in deg C. Default coefficients per fuel from SIEGERT (1. BImSchV Anlage III)
+    temperatures in deg C. Default coefficients per fuel from SIEGERT (1. BImSchV Anlage 2 Nr. 3.4.1)
     -- override with A2/B. Combustion efficiency = 100 - qA (%).
     Ignores latent/unburnt losses (net-CV basis)."""
     a2, b = SIEGERT[fuel] if (A2 is None or B is None) else (A2, B)

@@ -32,8 +32,11 @@ rest on near-primary and secondary sources that reproduce it):
   gamma 17.9 -> hd 2.46 ft; as encoded in runtosolve/SnowDrifts.jl test/runtests.jl) and
   Prose Engineering "ASCE 7-22 snow load changes" (pg 60, lu 80, W2 0.45, gamma 21.8 ->
   hd 3.44 ft, windward 2.58 ft).
-* The lu >= 20 ft floor is the 7-16 Fig 7.6-1 rule; it is kept here for 7-22 (conservative)
-  but is UNVERIFIED vs ASCE 7-22 text (SnowDrifts.jl applies no floor in its 7-22 branch).
+* The lu >= 20 ft floor is the 7-16 Fig 7.6-1 rule only.  ASCE 7-22 Eq 7.6-1 has no floor:
+  Prose Engineering ("ASCE 7-22 snow load changes") cites Commentary C7.7 that the closed form
+  "no longer needs the old 20 ft minimum lu", and runtosolve/SnowDrifts.jl applies none in
+  its 7-22 branch (Eq 7.6-1 stays positive for any lu > 0, unlike the 7-16 relation).  Both
+  are secondary reproductions; the 7-22 text itself was not read.  ``lu_min`` overrides.
 * Windward drift: height 0.75 hd (hd from the lower-roof fetch), width "eight times the
   windward drift height" (= 6 hd) - 7-22 7.7.1 sentence as quoted on the ASCE Standards
   Exchange (collaborate.asce.org, "ASCE 7-22: is windward snow drift capped at hc?", 2024).
@@ -159,18 +162,20 @@ def sloped_roof_snow(pf, Cs) -> "Q_":
     return (float(Cs) * q(pf)).to("psf")
 
 
-def drift_height(pg, lu, edition="7-16", W2=None, gamma=None, lu_min=20.0) -> "Q_":
+def drift_height(pg, lu, edition="7-16", W2=None, gamma=None, lu_min=None) -> "Q_":
     """Leeward drift height hd (ft) for an upwind fetch lu.
 
     7-16 Fig 7.6-1: hd = 0.43 lu^(1/3) (pg + 10)^(1/4) - 1.5, lu >= 20 ft (lu < 20 -> 20).
     7-22 Eq 7.6-1: hd = 1.5 sqrt(pg^0.74 lu^0.70 W2^1.7 / gamma) (pg psf, lu ft, gamma pcf),
       W2 the winter wind parameter (0.25..0.65 typical), gamma from Eq 7.7-1 unless given.
       Verified (see module docstring): reproduces ASCE 7-22 Commentary C7.6.1 Example 1
-      (hd = 2.46 ft).  The lu >= 20 ft floor applied here to 7-22 is UNVERIFIED vs ASCE 7-22
-      text (it is the 7-16 rule; conservative); pass lu_min=0 to drop it.
+      (hd = 2.46 ft).  No lu floor in 7-22 (C7.7 per Prose Engineering; SnowDrifts.jl) -
+      lu_min defaults to 20 ft for 7-16 and 0 for 7-22; pass lu_min to override.
     Negative values are returned as 0.
     """
     ed = _ed(edition)
+    if lu_min is None:
+        lu_min = 20.0 if ed == "7-16" else 0.0
     lm = mag(lu_min, "ft") if hasattr(lu_min, "to") else float(lu_min)
     p, L = mag(pg, "psf"), max(mag(lu, "ft"), lm)
     if ed == "7-16":

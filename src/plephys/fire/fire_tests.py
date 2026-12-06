@@ -17,6 +17,13 @@ Sources:
   beams avg 1000 degF / any point 1200 degF; unrestrained steel beams (restrained-assembly
   classification) avg 1100 / point 1300 degF; reinforcing steel avg 1100 degF; prestressing steel
   avg 800 degF. These are DEFAULTS; every limit is an input.
+  Verified (Dec 2026) against the E119-00 text (copy on slideshare "walls-astm-e119-2000"):
+  alternative test of protection for steel columns, average at any of four levels 1000 degF
+  (538 C), any point 1200 degF (649 C); alternative (unloaded) test for solid steel beams and
+  girders - the ``protected_beam`` entry - the same 1000/1200 degF; floor/roof assemblies:
+  steel beams average 1100 degF (593 C) / any location 1300 degF (704 C), reinforcing steel
+  1100 degF, cold-drawn prestressing steel 800 degF (427 C); unexposed rise 250 degF (139 K),
+  single point 325 degF (181 K).  Beam 1100/1300 also in R. Way, STRUCTURE (Sept 2026).
 """
 
 from __future__ import annotations

@@ -637,12 +637,17 @@ ASCE37_WIND_FACTORS = [(42 / 365.25, 0.75), (1.0, 0.80), (2.0, 0.85), (5.0, 0.90
 
 @strict(duration="week")
 def asce37_wind_factor(duration) -> float:
-    """Construction-period wind speed factor applied to the basic wind speed, ASCE 37-14 6.2.1
-    (as commonly tabulated): < 6 weeks 0.75; 6 weeks - 1 year 0.80; 1 - 2 years 0.85;
-    2 - 5 years 0.90; > 5 years 1.0 (no reduction).  VERIFY against the edition in force and
-    pass the factor explicitly to ``temporary_wind_pressure`` when a document gives it; the
-    reduction is not permitted during hurricane season in hurricane-prone regions unless the
-    standard's conditions are met."""
+    """Construction-period wind speed factor applied to the ASCE/SEI 7-10 basic wind speed,
+    ASCE/SEI 37-14 6.2.1: less than six weeks 0.75; from six weeks to one year 0.8; from one to
+    two years 0.85; from two to five years 0.9; > 5 years 1.0 (no reduction; ASCE 37 covers
+    construction exposure up to five years).  Values checked against the scraped 37-14 6.2.1
+    text and S.K. Ghosh Associates, "Wind Loads on Temporary Structures"
+    (https://www.skghoshassociates.com/blog/wind-loads-on-temporary-structures/); identical to
+    ASCE 37-02.  Hurricane-prone regions (6.2.1.1): the 115 mph speed may be reduced by these
+    factors only for a construction period between November 1 and June 30; commentary
+    C6.2.1 permits factors below 0.75 for < 6 weeks only with a statistical analysis of local
+    seasonal wind data.  Pass the factor explicitly to ``temporary_wind_pressure`` when a
+    document gives it."""
     yrs = mag(duration, "year")
     if yrs < ASCE37_WIND_FACTORS[0][0] - 1e-9:
         return ASCE37_WIND_FACTORS[0][1]

@@ -11,8 +11,13 @@ Inverse-time overcurrent relays:
       t = TMS * (k / (M^alpha - 1) + c)
   Standard inverse k=0.14, alpha=0.02; Very inverse 13.5, 1; Extremely inverse 80, 2;
   Long-time inverse 120, 1 (c = 0 for all four).
-- SEL "U" curves (SEL relay instruction manuals, US curves U1-U5) are provided as a labeled
-  convenience (``SEL_CURVES``); confirm against the relay's manual. Any other curve: pass
+- SEL curves (``SEL_CURVES``): US U1-U5 and IEC C1-C5 operate/reset equations as printed in
+  SEL instruction manuals (SEL-487E IM 20090626 Tables 4.3/4.4; SEL-751A IM 20090501 Tables
+  4.13/4.14; SEL RTAC PowerSystemProtection library Tables 1/2). U4 differs by product: SEL-487E
+  (and the IEEE C37.112 EI curve / 5) uses 0.02434 + 5.64/(M^2 - 1); SEL-751A and the RTAC
+  library use 0.0352 + 5.67/(M^2 - 1) (key "U4_751A"); the SEL-351S manual notes its U4 differs
+  from the SEL-351 family - confirm against the specific relay's manual. SEL C4 resets with
+  tr/(1 - M) (not 1 - M^2). For C1-C5 the SEL TD is the IEC TMS. Any other curve: pass
   A, B, p yourself to ``relay_time``.
 
 Fuses and breakers: published TCCs are curves, not equations. ``curve_time`` interpolates
@@ -45,16 +50,25 @@ IEC_CURVES = {
     "EI": (80.0, 2.0, 0.0),     # extremely inverse
     "LTI": (120.0, 1.0, 0.0),   # long-time inverse
 }
-#: SEL US curves (A, B, p, tr) as published in SEL relay manuals: t = TD (B + A/(M^p - 1)).
-#: Labeled convenience transcribed from memory of the SEL manuals (NOT verified against a
-#: manual in this package's tests) - confirm against the specific relay's instruction manual.
+#: SEL curves (A, B, p, tr): t = TD (B + A/(M^p - 1)), t_reset = TD tr/(1 - M^2) (C4: 1 - M).
+#: Sources: SEL-487E Instruction Manual (date code 20090626) Table 4.3 "US Operate and Reset Curve
+#: Equations" and Table 4.4 (IEC); SEL-751A Instruction Manual (20090501) Tables 4.13/4.14.
+#: U1-U3, U5, C1-C5 are identical in both; U4 is product-dependent (see module docstring).
 SEL_CURVES = {
-    "U1": (0.0104, 0.0226, 0.02, 1.08),   # moderately inverse
-    "U2": (5.95, 0.180, 2.0, 5.95),       # inverse
-    "U3": (3.88, 0.0963, 2.0, 3.88),      # very inverse
-    "U4": (5.64, 0.02434, 2.0, 5.64),      # extremely inverse
+    "U1": (0.0104, 0.0226, 0.02, 1.08),     # moderately inverse
+    "U2": (5.95, 0.180, 2.0, 5.95),         # inverse
+    "U3": (3.88, 0.0963, 2.0, 3.88),        # very inverse
+    "U4": (5.64, 0.02434, 2.0, 5.64),       # extremely inverse (SEL-487E)
+    "U4_751A": (5.67, 0.0352, 2.0, 5.67),   # extremely inverse (SEL-751A, RTAC library)
     "U5": (0.00342, 0.00262, 0.02, 0.323),  # short-time inverse
+    "C1": (0.14, 0.0, 0.02, 13.5),          # standard inverse
+    "C2": (13.5, 0.0, 1.0, 47.3),           # very inverse
+    "C3": (80.0, 0.0, 2.0, 80.0),           # extremely inverse
+    "C4": (120.0, 0.0, 1.0, 120.0),         # long-time inverse (reset tr/(1 - M))
+    "C5": (0.05, 0.0, 0.04, 4.85),          # short-time inverse
 }
+#: reset-denominator exponent q in t_reset = TD tr/(1 - M^q) where it is not 2
+_RESET_EXP = {("SEL", "C4"): 1}
 
 
 def _curve(family: str, curve: str):
@@ -106,7 +120,8 @@ def relay_time(I, I_pickup, TD, family="IEEE", curve="VI", A=None, B=None, p=Non
 
 @strict(I="A", I_pickup="A")
 def relay_reset_time(I, I_pickup, TD, family="IEEE", curve="VI", tr=None) -> "Q_":
-    """Electromechanical reset emulation, IEEE C37.112 Eq. 2: t_r = TD tr / (1 - M^2), M < 1."""
+    """Electromechanical reset emulation, IEEE C37.112 Eq. 2: t_r = TD tr / (1 - M^2), M < 1
+    (SEL C4: TD tr / (1 - M), SEL-487E/751A manuals)."""
     if tr is None:
         tr = _curve(family, curve)[3]
         if tr is None:
@@ -114,7 +129,8 @@ def relay_reset_time(I, I_pickup, TD, family="IEEE", curve="VI", tr=None) -> "Q_
     M = mag(I, "A") / mag(I_pickup, "A")
     if M >= 1:
         raise ValueError("reset time is defined for M < 1")
-    return Q_(float(TD) * tr / (1 - M * M), "s")
+    q = _RESET_EXP.get((family.upper(), curve.upper()), 2)
+    return Q_(float(TD) * tr / (1 - M ** q), "s")
 
 
 @strict(t="s", I_pickup="A")

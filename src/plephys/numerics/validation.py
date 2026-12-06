@@ -13,8 +13,12 @@ Verification and Validation in Computational Fluid Dynamics and Heat Transfer".
   result is a statement about delta_model at the validation point(s) only; it is NOT a pass/fail
   unless the project supplies an acceptance criterion (an input here).
 - u_num from a GCI: V&V 20 treats the Fs = 1.25 GCI as an expanded (~95 %) uncertainty; the
-  standard uncertainty u_num = U_GCI / k_num, with k_num ~ 1.1-1.15 cited in the literature
-  (default 1.15 here; check against the edition of V&V 20 the project cites).
+  standard uncertainty u_num = U_GCI / k_num.  Coverage factor per V&V 20 as summarized by
+  NIST IR 8298 (Yeo 2020, Eq. 18, citing ASME 2009): k = 2 for a Gaussian error distribution
+  centred on the fine-grid solution, 1.1-1.15 for the "roughly shifted Gaussian" that the
+  GCI implies.  Default 1.15 here (the upper end -> the smaller, less conservative u_num of the
+  two shifted values; pass k_num=1.1 or 2 explicitly if the project's procedure says so).
+  The V&V 20 text itself was not read.
 """
 
 from __future__ import annotations
@@ -97,7 +101,8 @@ def _u(x, unit):
 def u_num_from_gci(gci, phi=None, k_num=1.15):
     """Standard numerical uncertainty from a GCI: u_num = GCI_abs / k_num.
     gci: fractional GCI (with phi, the fine-grid value, to make it absolute) or an absolute GCI
-    quantity. k_num = 1.15 default (V&V 20 practice for Fs = 1.25 per the literature; input)."""
+    quantity. k_num = 1.15 default (V&V 20, Fs = 1.25, shifted-Gaussian: 1.1-1.15; Gaussian
+    centred on the fine grid: 2 - NIST IR 8298 Eq. 18). Input."""
     if phi is not None:
         g = float(gci) * abs(q(phi)) if isinstance(phi, (pint.Quantity, str)) else float(gci) * abs(float(phi))
     else:

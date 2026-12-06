@@ -91,3 +91,27 @@ def test_conductor_withstand_icea():
 def test_units_required():
     with pytest.raises(UnitsError):
         pr.relay_time(1000, "100 A", 1)
+
+
+def test_sel_curves_match_sel_manuals():
+    """SEL-487E Instruction Manual (date code 20090626) Table 4.3 "US Operate and Reset Curve
+    Equations" and Table 4.4 "IEC Operate and Reset Curve Equations"; SEL-751A Instruction Manual
+    (20090501) Tables 4.13/4.14 (copies: https://docs.ips.us/docs/W1003551.pdf,
+    https://docs.ips.us/docs/W1002253.pdf). U4 is printed differently in the two manuals."""
+    pub = {  # (A, B, p, tr) as printed
+        "U1": (0.0104, 0.0226, 0.02, 1.08), "U2": (5.95, 0.180, 2, 5.95),
+        "U3": (3.88, 0.0963, 2, 3.88), "U4": (5.64, 0.02434, 2, 5.64),
+        "U4_751A": (5.67, 0.0352, 2, 5.67), "U5": (0.00342, 0.00262, 0.02, 0.323),
+        "C1": (0.14, 0, 0.02, 13.5), "C2": (13.5, 0, 1, 47.3), "C3": (80, 0, 2, 80),
+        "C4": (120, 0, 1, 120), "C5": (0.05, 0, 0.04, 4.85),
+    }
+    for k, v in pub.items():
+        assert pr.SEL_CURVES[k] == pytest.approx(v), k
+    # U3, TD 5, M 4: 5 (0.0963 + 3.88/15)
+    assert pr.relay_time("4 A", "1 A", 5, "SEL", "U3")["t"].m == pytest.approx(5 * (0.0963 + 3.88 / 15))
+    # C5 at M 10, TD 0.5: 0.5 * 0.05/(10^0.04 - 1)
+    assert pr.relay_time("10 A", "1 A", 0.5, "SEL", "C5")["t"].m == pytest.approx(
+        0.025 / (10 ** 0.04 - 1))
+    # reset: U2 M 0.5 TD 2 -> 2*5.95/0.75; C4 resets with (1 - M): TD 1, M 0.5 -> 240 s
+    assert pr.relay_reset_time("0.5 A", "1 A", 2, "SEL", "U2").m == pytest.approx(2 * 5.95 / 0.75)
+    assert pr.relay_reset_time("0.5 A", "1 A", 1, "SEL", "C4").m == pytest.approx(240.0)

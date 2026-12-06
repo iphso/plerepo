@@ -17,6 +17,9 @@ Fans: AMCA 201 / ASHRAE Systems ch. 21 fan laws Q ~ N D^3, P ~ rho N^2 D^2, W ~ 
 system curve dP = k Q^2 (+ static); system effect dP_SEF = C_SEF Pv (AMCA 201 factor = INPUT).
 Static regain: SMACNA HVAC Systems Duct Design 4e ch. 7 / ASHRAE ch. 21 -- regain
 R (Pv_up - Pv_down) balances friction + fitting losses of the next section (R input, ~0.5-0.9).
+  UNVERIFIED against a published numeric example: the openly reachable worked examples (e.g. ASHRAE
+  Guide 1959 ch. 21 Example 7, R = 0.5) size from charts with rounded duct sizes, so no number
+  could be pinned; tests check only the balance identity (regain = loss in every section).
 Standard air: 1.204 kg/m^3 (0.075 lb/ft^3), mu = 1.81e-5 Pa s, 20 degC, 101.325 kPa.
 """
 
