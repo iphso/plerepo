@@ -1,0 +1,22 @@
+[project]
+name = "plephys"
+version = "0.1.0"
+description = "Deterministic, unit-checked engineering physics tools for the PLE agent harness."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = ["numpy>=1.24", "scipy>=1.10", "pint>=0.24", "fluids>=1.0", "ht>=1.0", "CoolProp>=6.6",
+    "openpyxl>=3.1", "python-docx>=1.1", "pdfplumber>=0.11", "pymupdf>=1.24", "xlrd>=2.0", "pycel>=1.0b30",
+    "mcp>=2.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/plephys"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

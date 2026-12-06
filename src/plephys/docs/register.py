@@ -1,0 +1,347 @@
+"""Constraint-register rows: schema, validation against the corpus, de-duplication, I/O.
+
+Graders of the dev tasks score a register on *recall* of governing requirements and *precision*
+(a row is wrong if its document is superseded / cancelled / not adopted / another project's, if the
+clause does not exist in that document, or if a number in the row contradicts the clause), with
+precision floors around 0.55-0.60 and row caps (e.g. 150 rows judged, <= 3 clauses and <= 8 numbers
+per row). :func:`validate_register` applies exactly those checks before you submit, so every row
+you keep is one you can defend:
+
+- document cell resolves to a document in the corpus, and that document is the current, citable
+  member of its family (revision stated when the family has several members);
+- every cited clause exists in that document as a heading/caption/row (a mere text occurrence is a
+  warning, not a pass);
+- every number of the value (with unit conversion) and every key word is found in the cited
+  clause text; partial supersession (e.g. "Table 2 results superseded by DD-03") is flagged;
+- duplicates (same document family, clause and value) are reported.
+
+Rows citing a superseded document while saying so in a ``resolution`` column (allowed by some
+tasks) are reported as ``neutral`` rather than ``wrong``; most tasks count them against you, so the
+safe policy is: keep rejected documents out of the register and explain them in the narrative.
+"""
+
+from __future__ import annotations
+
+import csv
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import clauses as _cl
+from .currency import Corpus
+
+COLUMN_SYNONYMS = {
+    "req_id": ("req_id", "id", "req", "requirement_id", "ref", "no", "#"),
+    "document": ("document", "doc", "source", "governing_document", "document_title", "authority"),
+    "clause": ("clause", "section", "paragraph", "para", "article", "table", "reference", "clause_ref"),
+    "requirement": ("requirement", "description", "constraint", "rule", "requirement_text"),
+    "value": ("value", "governing_value", "limit", "criterion", "values"),
+    "unit": ("unit", "units"),
+    "applies_to": ("applies_to", "items", "items_bound", "binds", "applies", "scope"),
+    "resolution": ("resolution", "status", "disposition", "note", "notes"),
+    "kind": ("kind", "type", "category"),
+}
+
+
+@dataclass
+class RegisterRow:
+    document: str
+    clause: str
+    value: object = ""
+    requirement: str = ""
+    unit: str = ""
+    applies_to: str = ""
+    req_id: str = ""
+    resolution: str = ""
+    extra: dict = field(default_factory=dict)
+
+    def as_dict(self, columns=None) -> dict:
+        d = {"req_id": self.req_id, "document": self.document, "clause": self.clause,
+             "requirement": self.requirement, "value": self.value, "unit": self.unit,
+             "applies_to": self.applies_to, "resolution": self.resolution, **self.extra}
+        return {c: d.get(c, "") for c in columns} if columns else d
+
+
+@dataclass
+class RowCheck:
+    index: int
+    row: RegisterRow
+    verdict: str                    # ok | wrong | warn | neutral
+    problems: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    doc_label: str = ""
+    doc_status: str = ""
+    clause_labels: list = field(default_factory=list)
+    value_check: object = None
+
+    def line(self) -> str:
+        msg = "; ".join(self.problems + self.warnings)
+        return (f"{self.index:3d} {self.verdict.upper():7s} {self.row.document[:34]:34s} {str(self.row.clause)[:18]:18s} "
+                f"{str(self.row.value)[:22]:22s} {msg[:160]}")
+
+
+@dataclass
+class RegisterReport:
+    checks: list
+    duplicates: list
+    cap_rows: int | None = None
+
+    @property
+    def wrong(self) -> list:
+        return [c for c in self.checks if c.verdict == "wrong"]
+
+    @property
+    def precision(self) -> float:
+        judged = self.checks[: self.cap_rows] if self.cap_rows else self.checks
+        n = len(judged)
+        return 1.0 if n == 0 else 1.0 - sum(1 for c in judged if c.verdict == "wrong") / n
+
+    def format(self) -> str:
+        out = [f"rows={len(self.checks)} wrong={len(self.wrong)} est. precision={self.precision:.2f}"
+               + (f" (first {self.cap_rows} judged)" if self.cap_rows else "")]
+        out += [c.line() for c in self.checks]
+        if self.duplicates:
+            out.append("duplicates: " + ", ".join(f"{a}={b}" for a, b in self.duplicates))
+        return "\n".join(out)
+
+
+_SET_ASIDE = re.compile(r"(?i)set aside|superseded|cancell?ed|withdrawn|not used|rejected|not adopted|record only|"
+                        r"for information|not applicable")
+
+
+def _numbers_in(value) -> int:
+    vals = value if isinstance(value, (list, tuple)) else [value]
+    n = 0
+    for v in vals:
+        if isinstance(v, (int, float)):
+            n += 1
+        elif v:
+            n += len(_cl.parse_numbers(str(v), mask=False))
+    return n
+
+
+def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: int = 3,
+              max_numbers: int = 8) -> RowCheck:
+    rc = RowCheck(index, row, "ok")
+    docs = corpus.find(row.document)
+    if not docs:
+        rc.verdict = "wrong"
+        rc.problems.append("document not found in corpus (check number/title/revision)")
+        return rc
+    families = {corpus.family_of[d.path] for d in docs}
+    if len(families) > 1:
+        rc.warnings.append(f"document cell matches {len(families)} documents: " + ", ".join(sorted(families))[:120])
+    citable = [d for d in docs if corpus.resolution(d).citable]
+    if not citable:
+        res = corpus.resolution(docs[0])
+        rc.doc_label, rc.doc_status = docs[0].label(), res.status
+        why = (res.evidence and sorted(res.evidence, key=lambda e: -e.weight)[0].snippet[:90]) or ""
+        sup = f" (superseded by {', '.join(res.superseded_by)})" if res.superseded_by else ""
+        if row.resolution and _SET_ASIDE.search(row.resolution):
+            rc.verdict = "neutral"
+            rc.warnings.append(f"cites {res.status} document{sup}, marked set aside in resolution")
+        else:
+            rc.verdict = "wrong"
+            rc.problems.append(f"document is {res.status}{sup}: {why}")
+        return rc
+    doc = citable[0]
+    if len(citable) > 1 and len({corpus.family_of[d.path] for d in citable}) == 1:
+        # several citable members (e.g. same rev in two formats): prefer the text-rich one
+        doc = max(citable, key=lambda d: len(d.text))
+    res = corpus.resolution(doc)
+    rc.doc_label, rc.doc_status = doc.label(), res.status
+    fam = corpus.families[corpus.family_of[doc.path]]
+    if len(fam) > 1 and not re.search(r"(?i)\brev|revision|change|amend|edition|addend|mod|\b(?:19|20)\d{2}\b", row.document):
+        rc.warnings.append(f"family has {len(fam)} revisions: state the current one ({doc.label()})")
+    if res.status == "preliminary":
+        rc.warnings.append("document is a preliminary issue")
+    # ---- clauses
+    cites = _cl.split_citation(str(row.clause))
+    if not cites:
+        rc.verdict = "wrong"
+        rc.problems.append("no clause given")
+        return rc
+    if len(cites) > max_clauses:
+        rc.warnings.append(f"{len(cites)} clauses in one row (cap {max_clauses})")
+    ix = corpus.clause_index(doc)
+    texts = []
+    for c in cites:
+        lr = ix.lookup(c)
+        if lr.found:
+            rc.clause_labels.extend(x.label for x in lr.clauses)
+            texts.append(lr.text)
+        elif lr.method == "text":
+            rc.warnings.append(f"clause '{c}' only found as text, not as a heading (verify)")
+            texts.append(lr.text)
+        else:
+            rc.verdict = "wrong"
+            rc.problems.append(f"clause '{c}' not found in {doc.label()}")
+        for scope, snip in res.partial:
+            if _cl.key(_cl.normalise_citation(scope)) == _cl.key(_cl.normalise_citation(c)):
+                rc.verdict = "wrong"
+                msg = f"{scope} of {doc.label()} is superseded: {snip[:80]}"
+                if not any(p.startswith(f"{scope} of ") for p in rc.problems):
+                    rc.problems.append(msg)
+    # ---- value
+    value = row.value
+    if row.unit and isinstance(value, (int, float)):
+        value = f"{value} {row.unit}"
+    elif row.unit and isinstance(value, str) and re.fullmatch(r"\s*[-+]?[\d.,/]+\s*", value or ""):
+        value = f"{value.strip()} {row.unit}"
+    nnum = _numbers_in(value)
+    if nnum > max_numbers:
+        rc.warnings.append(f"{nnum} numbers in one row (cap {max_numbers})")
+    if texts and value not in (None, ""):
+        vc = _cl.verify_value("\n".join(texts), value)
+        rc.value_check = vc
+        if not vc.ok:
+            rc.verdict = "wrong"
+            rc.problems.append("value not in cited clause: " + ", ".join(map(str, vc.missing))[:120])
+    if rc.verdict == "ok" and rc.warnings:
+        rc.verdict = "warn"
+    return rc
+
+
+def dedupe(rows: list[RegisterRow], corpus: Corpus | None = None) -> tuple[list[RegisterRow], list[tuple[int, int]]]:
+    """Drop exact duplicates (same document family, clause key and value). Returns (kept, pairs)."""
+    seen: dict = {}
+    kept, dups = [], []
+    for i, r in enumerate(rows):
+        fam = r.document.strip().lower()
+        if corpus is not None:
+            d = corpus.find(r.document)
+            if d:
+                fam = corpus.family_of[d[0].path]
+        k = (fam, tuple(sorted(_cl.key(_cl.normalise_citation(c)) for c in _cl.split_citation(str(r.clause)))),
+             re.sub(r"\s+", " ", str(r.value)).strip().lower())
+        if k in seen:
+            dups.append((seen[k], i))
+            continue
+        seen[k] = i
+        kept.append(r)
+    return kept, dups
+
+
+def validate_register(rows, corpus: Corpus, *, max_clauses: int = 3, max_numbers: int = 8,
+                      cap_rows: int | None = None) -> RegisterReport:
+    """Check every row (see module doc). ``rows``: RegisterRow objects or dicts with register columns."""
+    rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
+    checks = [check_row(corpus, r, i, max_clauses=max_clauses, max_numbers=max_numbers) for i, r in enumerate(rows)]
+    _, dups = dedupe(rows, corpus)
+    for a, b in dups:
+        checks[b].warnings.append(f"duplicate of row {a}")
+        if checks[b].verdict == "ok":
+            checks[b].verdict = "warn"
+    return RegisterReport(checks, dups, cap_rows)
+
+
+# ------------------------------------------------------------------------------------- I/O
+def _canon(h: str) -> str | None:
+    h2 = re.sub(r"[^a-z0-9#]+", "_", (h or "").strip().lower()).strip("_")
+    for canon, syn in COLUMN_SYNONYMS.items():
+        if h2 in syn:
+            return canon
+    return None
+
+
+def row_from_dict(d: dict) -> RegisterRow:
+    kw, extra = {}, {}
+    for k, v in d.items():
+        c = _canon(str(k))
+        if c and c != "kind" and c not in kw:
+            kw[c] = "" if v is None else v
+        else:
+            extra[k] = v
+    kw.setdefault("document", "")
+    kw.setdefault("clause", "")
+    for k in ("requirement", "unit", "applies_to", "req_id", "resolution", "document", "clause"):
+        if k in kw and not isinstance(kw[k], str):
+            kw[k] = str(kw[k])
+    return RegisterRow(extra=extra, **kw)
+
+
+def read_register(path, sheet: str | None = None) -> list[RegisterRow]:
+    """Read a register from .csv or .xlsx (header row located automatically)."""
+    p = Path(path)
+    if p.suffix.lower() == ".csv":
+        with open(p, newline="", encoding="utf-8-sig") as f:
+            return [row_from_dict(r) for r in csv.DictReader(f)]
+    import openpyxl  # type: ignore
+    wb = openpyxl.load_workbook(p, data_only=True)
+    ws = wb[sheet] if sheet else wb.worksheets[0]
+    rows = list(ws.iter_rows(values_only=True))
+    hi = next((i for i, r in enumerate(rows[:10]) if sum(1 for c in r if _canon(str(c or ""))) >= 2), 0)
+    hdr = [str(c or "") for c in rows[hi]]
+    out = []
+    for r in rows[hi + 1:]:
+        if not any(c not in (None, "") for c in r):
+            continue
+        out.append(row_from_dict({h: v for h, v in zip(hdr, r) if h}))
+    return out
+
+
+def write_register(rows, path, columns, sheet: str = "Register"):
+    """Write rows with EXACTLY the given columns (order kept) to .csv or .xlsx (sheet name given)."""
+    rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
+    p = Path(path)
+    data = [r.as_dict(columns) for r in rows]
+    if p.suffix.lower() == ".csv":
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=list(columns))
+            w.writeheader()
+            for d in data:
+                w.writerow({k: ("; ".join(map(str, v)) if isinstance(v, (list, tuple)) else v) for k, v in d.items()})
+        return p
+    import openpyxl  # type: ignore
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = sheet
+    ws.append(list(columns))
+    for d in data:
+        ws.append([("; ".join(map(str, v)) if isinstance(v, (list, tuple)) else v) for v in d.values()])
+    wb.save(p)
+    return p
+
+
+# ---------------------------------------------------------------------------------- search
+@dataclass
+class Hit:
+    document: str
+    path: str
+    clause: str
+    snippet: str
+    score: float
+    status: str
+
+
+def find_requirement(corpus: Corpus, query: str, value=None, *, current_only: bool = True,
+                     docs: list | None = None, limit: int = 15) -> list[Hit]:
+    """Clauses of citable documents whose text contains the query words (and the value, if given),
+    best first. Use it to find the *governing clause* for a requirement you applied."""
+    words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z\-]{2,}", query or "") if w.lower() not in _cl._STOP]
+    hits: list[Hit] = []
+    recs = docs if docs is not None else corpus.records
+    for rec in recs:
+        res = corpus.resolution(rec)
+        if current_only and not res.citable:
+            continue
+        if rec.kind in ("ifc", "json", "dxf") or not rec.text:
+            continue
+        ix = corpus.clause_index(rec)
+        for c in ix.clauses:
+            t = c.own_text if c.kind not in ("table", "row", "note") else c.text
+            tl = t.lower()
+            if not words:
+                sc = 0.0
+            else:
+                sc = sum(1 for w in words if w in tl) / len(words)
+                if sc < 0.5:
+                    continue
+            if value not in (None, ""):
+                vc = _cl.verify_value(t, value)
+                if not vc.ok:
+                    continue
+                sc += 1.0
+            hits.append(Hit(rec.label(), rec.relpath, c.label, re.sub(r"\s+", " ", t)[:200], sc, res.status))
+    hits.sort(key=lambda h: (-h.score, len(h.snippet)))
+    return hits[:limit]
