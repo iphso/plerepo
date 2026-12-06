@@ -202,6 +202,133 @@ def design_conditions(obs, *, method: str = "rank", resolution: float = 1.0,
     return out
 
 
+def design_conditions_hourly(db, *, wb=None, dp=None, rh=None, pressure="101325 Pa",
+                             method: str = "interpolated", resolution: float | None = None,
+                             coincident_band: float | None = None, min_coincident: int = 1,
+                             cooling=(0.4, 1.0, 2.0), heating=(99.6, 99.0)) -> dict:
+    """ASHRAE-style annual design conditions from hourly arrays (EPW / TMY / any hourly series).
+
+    db, wb, dp: sequences of pint temperatures, or ``Q_(array, 'degC')`` (None entries skipped);
+    rh: relative humidity in percent (plain numbers) used when dp is not given; pressure: station
+    pressure (a pint pressure; constant). At least one of dp / rh / wb is needed for moisture.
+    Per hour: W from dp (PsyWFnTdpPb), else from db + rh, else from db + wb; wb computed from
+    db + W (PsyTwbFnTdbWPb) when not given; h = PsyHFnTdbW (EnergyPlus routines).
+
+    Values (ASHRAE Handbook - Fundamentals ch. 14 annual design conditions; the period of record
+    is one population, which equals averaging the yearly cumulative frequency distributions when
+    every year has the same number of hours):
+      cooling p in (0.4, 1, 2) % exceeded:  DB with MCWB;  WB with MCDB ('evaporation');
+        DP with HR and MCDB ('dehumidification'); enthalpy with MCDB;
+      heating p in (99.6, 99) %: DB, and humidification DP with HR and MCDB (DP exceeded by p %,
+        i.e. the dry tail).
+    Percentile location: :func:`percentile_exceeded` (``method`` rank / histogram / interpolated
+    on bins of ``resolution``; default 0.1 for degC-type data, 1.0 when every value is an
+    integer F; ASHRAE's own procedure interpolates within the frequency distribution, so
+    'interpolated' is the default). Coincident means: mean of the coincident element over hours
+    whose design element lies within +/- ``coincident_band`` (default resolution/2; enthalpy
+    0.05 kJ/kg) of the design value; the band is doubled until at least ``min_coincident``
+    hours are inside (the band used for MCWB is reported) - widen it for short records. Results are pint quantities in the units of
+    ``db``; HR in kg/kg (also g/kg), enthalpy in kJ/kg.
+    """
+    import numpy as _np
+
+    def arr(x, name):
+        if x is None:
+            return None
+        if hasattr(x, "magnitude") and hasattr(x, "units"):
+            return _np.asarray(x.to("degC").magnitude, dtype=float)
+        vals = []
+        for v in x:
+            if v is None:
+                vals.append(_np.nan)
+            elif hasattr(v, "to"):
+                vals.append(float(v.to("degC").magnitude))
+            else:
+                raise ValueError(f"{name}: pass temperatures with units (e.g. Q_(array, 'degC'))")
+        return _np.asarray(vals, dtype=float)
+
+    T = arr(db, "db")
+    unit = (db.units if hasattr(db, "units") else next(v for v in db if v is not None).units)
+    out_unit = "degF" if "fahrenheit" in str(unit).lower() else "degC"
+    n = len(T)
+    WB, DP = arr(wb, "wb"), arr(dp, "dp")
+    RH = None if rh is None else _np.asarray([_np.nan if v is None else float(v) for v in rh])
+    P = mag(pressure, "Pa")
+    W = _np.full(n, _np.nan)
+    for i in range(n):
+        if _np.isnan(T[i]):
+            continue
+        if DP is not None and not _np.isnan(DP[i]):
+            W[i] = ep.psy_w_fn_tdp_pb(min(DP[i], T[i]), P)
+        elif RH is not None and not _np.isnan(RH[i]):
+            W[i] = ep.psy_w_fn_tdb_rh_pb(T[i], RH[i] / 100.0, P)
+        elif WB is not None and not _np.isnan(WB[i]):
+            W[i] = ep.psy_w_fn_tdb_twb_pb(T[i], min(WB[i], T[i]), P)
+    if WB is None:
+        WB = _np.array([ep.psy_twb_fn_tdb_w_pb(T[i], W[i], P) if not _np.isnan(W[i]) else _np.nan
+                        for i in range(n)])
+    if DP is None:
+        DP = _np.array([ep.psy_tdp_fn_w_pb(W[i], P) if not _np.isnan(W[i]) else _np.nan
+                        for i in range(n)])
+    H = _np.array([ep.psy_h_fn_tdb_w(T[i], W[i]) / 1000.0 if not _np.isnan(W[i]) else _np.nan
+                   for i in range(n)])
+    conv = (lambda c: c * 1.8 + 32.0) if out_unit == "degF" else (lambda c: c)
+    Tu, WBu, DPu = conv(T), conv(WB), conv(DP)
+    if resolution is None:
+        finite = Tu[~_np.isnan(Tu)]
+        resolution = 1.0 if (out_unit == "degF" and _np.allclose(finite, _np.round(finite), atol=1e-6)) else 0.1
+    band = resolution / 2 if coincident_band is None else float(coincident_band)
+
+    def pct(x, p, res=resolution):
+        return percentile_exceeded([None if _np.isnan(v) else float(v) for v in x], p,
+                                   method=method, resolution=res)
+
+    def cmean(key, val, other, b=band):
+        ok = (~_np.isnan(key)) & (~_np.isnan(other))
+        for _ in range(12):  # widen (x2) until at least min_coincident hours are found
+            m = ok & (_np.abs(key - val) <= b + 1e-9)
+            if m.sum() >= min_coincident:
+                break
+            b *= 2
+        return (float(other[m].mean()) if m.any() else None), int(m.sum()), b
+
+    def tq(v):
+        return None if v is None else Q_(v, out_unit)
+
+    out = {"n_hours": int(_np.sum(~_np.isnan(T))), "n_moist": int(_np.sum(~_np.isnan(W))),
+           "pressure": Q_(P, "Pa"), "method": method, "resolution": resolution,
+           "coincident_band": band}
+    for p in cooling:
+        d = pct(Tu, p)
+        out[f"DB_{p}"] = tq(d)
+        m, k, bb = cmean(Tu, d, WBu)
+        out[f"MCWB_at_DB_{p}"], out[f"n_coincident_DB_{p}"] = tq(m), k
+        out[f"band_coincident_DB_{p}"] = bb
+        w = pct(WBu, p)
+        out[f"WB_{p}"] = tq(w)
+        out[f"MCDB_at_WB_{p}"] = tq(cmean(WBu, w, Tu)[0])
+        t = pct(DPu, p)
+        tc = (t - 32.0) / 1.8 if out_unit == "degF" else t
+        hr = ep.psy_w_fn_tdp_pb(tc, P)
+        out[f"DP_{p}"] = tq(t)
+        out[f"HR_at_DP_{p}"] = Q_(hr, "kg/kg")
+        out[f"HR_at_DP_{p}_g_per_kg"] = Q_(1000 * hr, "g/kg")
+        out[f"MCDB_at_DP_{p}"] = tq(cmean(DPu, t, Tu)[0])
+        hres = 0.1 if resolution < 1 else 1.0
+        e = pct(H, p, hres)
+        out[f"ENTH_{p}"] = Q_(e, "kJ/kg")
+        out[f"MCDB_at_ENTH_{p}"] = tq(cmean(H, e, Tu, hres / 2)[0])
+    for p in heating:
+        out[f"DB_{p}"] = tq(pct(Tu, p))
+        t = pct(DPu, p)
+        tc = (t - 32.0) / 1.8 if out_unit == "degF" else t
+        hr = ep.psy_w_fn_tdp_pb(tc, P)
+        out[f"HUM_DP_{p}"] = tq(t)
+        out[f"HUM_HR_at_DP_{p}"] = Q_(hr, "kg/kg")
+        out[f"HUM_MCDB_at_DP_{p}"] = tq(cmean(DPu, t, Tu)[0])
+    return out
+
+
 # ---- bins -----------------------------------------------------------------------------------------
 
 def bin_index(x: float, width: float, origin: float = 0.0) -> int:
@@ -293,5 +420,5 @@ def to_quantities(design: dict) -> dict:
 
 
 __all__ = ["wet_bulb_F", "attach_wet_bulb", "percentile_exceeded", "coincident_mean",
-           "design_conditions", "bin_observations", "bins_check", "design_from_lcd",
+           "design_conditions", "design_conditions_hourly", "bin_observations", "bins_check", "design_from_lcd",
            "mean_station_pressure_pa", "std_pressure_pa", "mag"]

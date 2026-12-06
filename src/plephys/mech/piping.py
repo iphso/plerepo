@@ -169,6 +169,9 @@ def insulated_od(pipe_OD, thickness, ladder=None) -> dict:
     mm) + 25 mm nominal -> 165.1 mm simple, 168.3 mm (NPS 6 OD) nested. Pass `ladder` (list of
     lengths) to use another table (e.g. the manufacturer's or the drawing's stated value).
     Use `nested` for clash envelopes unless the documents state the jacket OD.
+    NOTE: this nesting rule is an approximation; the tabulated ASTM C585 jacket ODs differ for many
+    sizes (e.g. NPS 3/4 + 1 in: 3.5 in here vs 2.875 in in C585). Prefer
+    ``mech.insulation.c585_insulation`` when the documents call for C585 sizes.
     """
     od, t = mag(pipe_OD, "in"), mag(thickness, "in")
     simple = od + 2 * t

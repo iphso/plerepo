@@ -36,6 +36,13 @@ max(MaxRange, 22.2222)] with Twb_capped + Ta(Tr) + Tr = T_in (SolveRoot, |res| <
 Single/two-speed towers (Merkel / effectiveness-NTU with UA): :func:`simple_tower_outlet_temp`
 transcribes ``calculateSimpleTowerOutletTemp`` (counter-flow e-NTU on an equivalent air-side
 capacity; Cp_airside = dh_sat/dTwb iterated on the outlet wet bulb).
+:func:`single_speed_tower` (FanCycling or FluidBypass capacity control, :func:`fluid_bypass`),
+:func:`two_speed_tower` (``calculateTwoSpeedTower``: free convection / low / high regimes with
+linear time-interpolation, multi-cell), :func:`two_speed_autosize` (IDD sizing factors),
+:func:`ua_from_nominal_capacity` (NominalCapacity input method) and :class:`MerkelVSTower`
+(``CoolingTower:VariableSpeed:Merkel``: VFD fan, UA modifier curves, load-based AFR solve).
+Source: EnergyPlus develop branch src/EnergyPlus/CondenserLoopTowers.cc and Energy+.idd
+(fetched 2026-12); Engineering Reference 'Cooling Towers and Evaporative Fluid Coolers'.
 
 All core routines take E+ native SI floats (C, m3/s, W, Pa); pint wrappers convert.
 """
@@ -488,27 +495,356 @@ def ua_for_outlet_temp(target_t_out: float, **kw) -> float:
     return brentq(f, lo, hi, xtol=1e-6, rtol=1e-10)
 
 
+OWT_LOWER_LIMIT = 0.0  # E+ calculateSingleSpeedTower: lowest tower exit temperature under bypass [C]
+
+
+def fluid_bypass(outlet_temp: Callable[[float], float], *, t_in: float, m_water: float,
+                 setpoint: float, t_out_full_flow: float, lower_limit: float = OWT_LOWER_LIMIT,
+                 threshold: float = 0.01, max_iter: int = 100) -> dict:
+    """Tower fluid bypass to hold a leaving-water setpoint, iterated exactly as E+
+    ``calculateSingleSpeedTower`` does (CapacityControl = FluidBypass).
+
+    A fraction f of the entering water bypasses the tower and mixes with the tower outlet:
+        T_mix = (1 - f) T_tower(m (1 - f)) + f T_in.
+    Start f = (SP - T_out)/(T_in - T_out) from the full-flow outlet; re-run the tower at the
+    reduced flow and update f = (SP - T_tower)/(T_in - T_tower) until |df| <= ``threshold``
+    (0.01) or 100 iterations; if the tower outlet would drop below ``lower_limit`` (0 C, freeze
+    protection) f is linearly interpolated to that limit. T_in <= SP or |T_in - T_out| <= 0.01:
+    full bypass (f = 1). f outside [0, 1] at the start: no bypass.
+
+    ``outlet_temp(m_through)`` returns the tower outlet [C] for the water mass flow that passes
+    through the tower (same air flow / UA as the regime the tower is in). E+ only offers this
+    for CoolingTower:SingleSpeed; for any other tower (variable speed, two speed, a three-way
+    condenser-water valve in a real plant) the same mixing balance applies but the iteration
+    is this module's, not E+'s.
+    """
+    if t_in <= setpoint:
+        return {"bypass_fraction": 1.0, "T_out": t_in, "T_tower_out": t_in, "fan_off": True,
+                "iterations": 0}
+    if abs(t_in - t_out_full_flow) <= 0.01:
+        return {"bypass_fraction": 1.0, "T_out": t_in, "T_tower_out": t_in, "fan_off": True,
+                "iterations": 0}
+    bf = (setpoint - t_out_full_flow) / (t_in - t_out_full_flow)
+    if bf > 1.0 or bf < 0.0:
+        return {"bypass_fraction": 0.0, "T_out": t_out_full_flow, "T_tower_out": t_out_full_flow,
+                "fan_off": False, "iterations": 0}
+    bf_prev, t_prev = bf, t_out_full_flow
+    bf2, t_tw, it = bf, t_out_full_flow, 0
+    while it < max_iter:
+        it += 1
+        t_tw = outlet_temp(m_water * (1.0 - bf))
+        if abs(t_tw - lower_limit) <= 0.01:
+            bf2 = bf
+            break
+        if t_tw < lower_limit:
+            bf2 = bf_prev - (bf_prev - bf) * (t_prev - lower_limit) / (t_prev - t_tw)
+            t_tw = outlet_temp(m_water * (1.0 - bf2))
+            if t_tw < lower_limit:
+                bf2, t_tw = bf_prev, t_prev
+            break
+        bf2 = (setpoint - t_tw) / (t_in - t_tw)
+        if abs(bf2 - bf) <= threshold:
+            break
+        bf_prev, t_prev, bf = bf, t_tw, bf2
+    return {"bypass_fraction": bf2, "T_out": (1.0 - bf2) * t_tw + bf2 * t_in,
+            "T_tower_out": t_tw, "fan_off": False, "iterations": it}
+
+
 def single_speed_tower(*, t_in: float, m_water: float, setpoint: float, ua_high: float,
                        air_high: float, fan_power_high: float, ua_free: float = 0.0,
                        air_free: float = 0.0, t_db: float, w_air: float, t_wb: float,
-                       p_atm: float, cp_water: float = CP_WATER) -> dict:
-    """calculateSingleSpeedTower, fan-cycling capacity control, one cell (no bypass, no cell
-    staging): free convection first; if above setpoint run the fan, cycling to hold it."""
+                       p_atm: float, cp_water: float = CP_WATER,
+                       capacity_control: str = "FanCycling") -> dict:
+    """calculateSingleSpeedTower, one cell (no cell staging), SI floats.
+
+    Free convection first (UA_free, air_free); if T_off > SP the fan runs (UA_high, air_high):
+    - FanCycling: T_on <= SP -> run-time fraction = (SP - T_off)/(T_on - T_off), fan power =
+      fraction x P_high, outlet = SP; T_on > SP -> full fan, outlet T_on.
+    - FluidBypass (E+ CapacityControl = FluidBypass): fan runs the whole step at full speed and
+      water bypasses the tower to hold SP (see :func:`fluid_bypass`); also when free
+      convection alone over-cools (T_off < SP) the bypass is applied with the fan off. If the
+      fan-on outlet is <= 0 C (OWTLowerLimit) E+ falls back to fan cycling.
+    Fan cycling ratio, fan power, Q = m cp (T_in - T_out) and the bypass fraction are returned.
+    """
+    if capacity_control not in ("FanCycling", "FluidBypass"):
+        raise ValueError("capacity_control must be 'FanCycling' or 'FluidBypass'")
     env = dict(t_db=t_db, w_air=w_air, t_wb=t_wb, p_atm=p_atm, cp_water=cp_water)
+    ua, air = ua_free, air_free
     t_off = simple_tower_outlet_temp(t_water_in=t_in, m_water=m_water, air_flow_m3s=air_free,
                                      ua=ua_free, **env)["T_out"]
+    bypass = False
     if t_off <= setpoint:
         t_out, frac, fan = t_off, 0.0, 0.0
+        if capacity_control == "FluidBypass" and t_off < setpoint and t_off > OWT_LOWER_LIMIT:
+            bypass = True
     else:
+        ua, air = ua_high, air_high
         t_on = simple_tower_outlet_temp(t_water_in=t_in, m_water=m_water, air_flow_m3s=air_high,
                                         ua=ua_high, **env)["T_out"]
         if t_on <= setpoint:
-            frac = (setpoint - t_off) / (t_on - t_off)
-            t_out, fan = setpoint, frac * fan_power_high
+            if capacity_control == "FanCycling" or t_on <= OWT_LOWER_LIMIT:
+                frac = (setpoint - t_off) / (t_on - t_off)
+                t_out, fan = setpoint, frac * fan_power_high
+            else:
+                t_out, frac, fan, bypass = t_on, 1.0, fan_power_high, True
         else:
             t_out, frac, fan = t_on, 1.0, fan_power_high
-    return {"T_out": t_out, "fan_cycling_ratio": frac, "fan_power_W": fan,
+    bf = 0.0
+    if bypass:
+        def through(m):
+            return simple_tower_outlet_temp(t_water_in=t_in, m_water=m, air_flow_m3s=air, ua=ua,
+                                            **env)["T_out"]
+        bp = fluid_bypass(through, t_in=t_in, m_water=m_water, setpoint=setpoint,
+                          t_out_full_flow=t_out)
+        bf, t_out = bp["bypass_fraction"], bp["T_out"]
+        if bp["fan_off"]:
+            fan = 0.0
+    return {"T_out": t_out, "fan_cycling_ratio": frac, "fan_power_W": fan, "bypass_fraction": bf,
             "Q_W": m_water * cp_water * (t_in - t_out)}
+
+
+# ---- CoolingTower:TwoSpeed ---------------------------------------------------------------------
+
+TWO_SPEED_SIZING = {  # Energy+.idd CoolingTower:TwoSpeed default sizing factors
+    "low_air_flow": 0.5, "low_fan_power": 0.16, "low_ua": 0.6, "free_air_flow": 0.1,
+    "free_ua": 0.1, "low_nominal_capacity": 0.5, "free_nominal_capacity": 0.1}
+
+
+def two_speed_autosize(*, ua_high: float, air_high: float, fan_power_high: float,
+                       factors: dict | None = None) -> dict:
+    """Low-speed and free-convection parameters from the high-speed ones using the E+
+    CoolingTower:TwoSpeed sizing factors (IDD defaults: low air 0.5, low fan power 0.16, low UA
+    0.6, free-convection air 0.1 and UA 0.1 of the high-speed values). ``factors`` overrides."""
+    f = dict(TWO_SPEED_SIZING, **(factors or {}))
+    return {"ua_high": ua_high, "air_high": air_high, "fan_power_high": fan_power_high,
+            "ua_low": f["low_ua"] * ua_high, "air_low": f["low_air_flow"] * air_high,
+            "fan_power_low": f["low_fan_power"] * fan_power_high,
+            "ua_free": f["free_ua"] * ua_high, "air_free": f["free_air_flow"] * air_high}
+
+
+def two_speed_tower(*, t_in: float, m_water: float, setpoint: float, ua_high: float,
+                    air_high: float, fan_power_high: float, ua_low: float, air_low: float,
+                    fan_power_low: float, ua_free: float = 0.0, air_free: float = 0.0,
+                    t_db: float, w_air: float, t_wb: float, p_atm: float,
+                    cp_water: float = CP_WATER, n_cells: int = 1,
+                    design_m_water: float | None = None, min_frac_flow: float = 0.33,
+                    max_frac_flow: float = 2.5, cell_ctrl: str = "MaxCell") -> dict:
+    """calculateTwoSpeedTower (E+ CoolingTower:TwoSpeed), SI floats, whole-tower inputs.
+
+    Three steady regimes (Engineering Reference, 'Two-Speed Cooling Tower'), part load being a
+    linear interpolation in time between adjacent regimes (cyclic losses neglected):
+      1. free convection (UA_free, air_free, fan off): T_off <= SP -> outlet T_off (may float
+         below SP), no fan power;
+      2. low speed: T_low <= SP -> fraction f = (SP - T_off)/(T_low - T_off),
+         fan = f P_low, outlet = SP;
+      3. high speed: T_high <= SP -> f = (SP - T_low)/(T_high - T_low),
+         fan = f P_high + (1 - f) P_low, outlet = SP; else outlet T_high, fan P_high
+         (and E+ adds a cell when flow/(on+1) >= the per-cell minimum, then repeats).
+    Multi-cell (E+ as written): cells on from :func:`cells_on_eplus`; water per cell =
+    m/on; UA and air per cell = whole-tower value / n_cells (NOT / on); fan power scaled by
+    on/n_cells. ``design_m_water`` (kg/s) is the staging basis (default = m_water).
+    E+ offers no fluid bypass for this object (use :func:`fluid_bypass` for a plant valve).
+    """
+    env = dict(t_db=t_db, w_air=w_air, t_wb=t_wb, p_atm=p_atm, cp_water=cp_water)
+    N = int(n_cells)
+    dm = m_water if design_m_water is None else design_m_water
+    on = cells_on_eplus(m_water, dm, N, min_frac_flow, max_frac_flow, cell_ctrl)
+    per_cell_min = dm * min_frac_flow / N
+
+    def tout(ua, air, mcell):
+        return simple_tower_outlet_temp(t_water_in=t_in, m_water=mcell, air_flow_m3s=air / N,
+                                        ua=ua / N, **env)["T_out"]
+
+    while True:
+        mc = m_water / on
+        t_off = tout(ua_free, air_free, mc)
+        t_low = t_high = None
+        air, speed, frac, fan, t_out = air_free, 0, 0.0, 0.0, t_off
+        if t_off > setpoint:
+            p_low = fan_power_low * on / N
+            t_low = tout(ua_low, air_low, mc)
+            air = air_low
+            if t_low <= setpoint:
+                frac = (setpoint - t_off) / (t_low - t_off)
+                fan, t_out, speed = frac * p_low, setpoint, 1
+            else:
+                p_high = fan_power_high * on / N
+                t_high = tout(ua_high, air_high, mc)
+                air = air_high
+                if t_high <= setpoint and ua_high > 0.0:
+                    frac = (setpoint - t_low) / (t_high - t_low)
+                    fan = frac * p_high + (1.0 - frac) * p_low
+                    t_out, speed = setpoint, 2
+                else:
+                    t_out, fan, speed, frac = t_high, p_high, 2, 1.0
+                    if on < N and m_water / (on + 1) >= per_cell_min:
+                        on += 1
+                        continue
+        break
+    return {"T_out": t_out, "speed_selected": speed, "fan_cycling_ratio": frac,
+            "fan_power_W": fan, "cells_on": on, "T_free": t_off, "T_low": t_low,
+            "T_high": t_high, "air_flow_ratio": air / air_high if air_high else 0.0,
+            "Q_W": m_water * cp_water * (t_in - t_out)}
+
+
+# ---- E+ nominal-capacity rating -----------------------------------------------------------------
+
+NOMINAL_RATING = {  # E+ SizeTower, PerformanceInputMethod = NominalCapacity (CTI-like 95/85/78 F)
+    "T_water_in": 35.0, "T_db": 35.0, "T_wb": 25.6, "flow_per_W": 5.382e-8,
+    "heat_rejection_ratio": 1.25}
+
+
+def ua_from_nominal_capacity(nominal_capacity_W: float, air_flow_m3s: float, *,
+                             heat_rejection_ratio: float = 1.25,
+                             design_flow_m3s: float | None = None, rho: float = 995.7,
+                             cp_water: float = CP_WATER, p_atm: float = 101325.0) -> dict:
+    """UA of a Merkel/e-NTU tower from its E+ 'nominal capacity' (SizeTower, NominalCapacity).
+
+    Design heat rejection = nominal capacity x 1.25 (compressor heat allowance, user ratio);
+    water flow = 5.382e-8 m3/s per W of nominal capacity (3 gpm/ton) unless given; entering water
+    35 C, air 35 C DB / 25.6 C WB at standard pressure; UA solved so the tower rejects the design
+    load at ``air_flow_m3s``. rho, cp: E+ evaluates them at 29.44 C (85 F); defaults here are
+    water at 29.44 C (995.7 kg/m3) and E+'s cp constant of this module.
+    Use the same routine with the free-convection air flow and capacity fraction (0.1) for the
+    free-convection UA.
+    """
+    q = nominal_capacity_W * heat_rejection_ratio
+    v = design_flow_m3s if design_flow_m3s is not None else NOMINAL_RATING["flow_per_W"] * nominal_capacity_W
+    m = rho * v
+    t_in = NOMINAL_RATING["T_water_in"]
+    t_out = t_in - q / (m * cp_water)
+    w = ep.psy_w_fn_tdb_twb_pb(NOMINAL_RATING["T_db"], NOMINAL_RATING["T_wb"], p_atm)
+    ua = ua_for_outlet_temp(t_out, t_water_in=t_in, m_water=m, air_flow_m3s=air_flow_m3s,
+                            t_db=NOMINAL_RATING["T_db"], w_air=w, t_wb=NOMINAL_RATING["T_wb"],
+                            p_atm=p_atm, cp_water=cp_water)
+    return {"UA_W_per_K": ua, "design_heat_rejection_W": q, "design_water_flow_m3s": v,
+            "T_water_out": t_out, "range": t_in - t_out, "approach": t_out - NOMINAL_RATING["T_wb"]}
+
+
+# ---- CoolingTower:VariableSpeed:Merkel (VFD fan, UA curves) ------------------------------------
+
+def merkel_example_curves() -> dict:
+    """The curves of the E+ test file CoolingTower_MerkelVariableSpeed.idf (also the IDD
+    example): fan power ratio f(AFR) cubic 0.02 + 0.98 AFR^3 (AFR 0.2..1); UA f(AFR) quadratic
+    1.3 AFR - 0.3 AFR^2; UA f(Twb,design - Twb) linear 1 + 0.0081 dT (out 0.85..1.3, dT
+    -10..25); UA f(WFRR) quadratic 0.1082 + 1.667 x - 0.7713 x^2 (x 0.3..1, out 0.5..1.1)."""
+    return {
+        "fan_power_f_afr": Curve("Curve:Cubic", "VS tower fan power mod func air flow ratio",
+                                 [0.02, 0.0, 0.0, 0.98], [(0.2, 1.0)], 0.0, 1.0),
+        "ua_f_afr": Curve("Curve:Quadratic", "VS tower UA mod func air flow ratio",
+                          [0.0, 1.3, -0.3], [(0.2, 1.0)], 0.0, 1.0),
+        "ua_f_dtwb": Curve("Curve:Linear", "VS tower UA mod func wetbulb difference",
+                           [1.0, 0.0081], [(-10.0, 25.0)], 0.85, 1.3),
+        "ua_f_wfrr": Curve("Curve:Quadratic", "VS tower UA mod func water flow ratio",
+                           [0.1082, 1.667, -0.7713], [(0.3, 1.0)], 0.5, 1.1),
+    }
+
+
+@dataclass
+class MerkelVSTower:
+    """``CoolingTower:VariableSpeed:Merkel``: a VFD tower modelled by Merkel e-NTU with UA
+    modified by air flow ratio, wet-bulb difference and water flow ratio (whole-tower SI values).
+
+    UA_adj = UA_design f_wb(25.56 - Twb) f_afr(AFR) f_wfrr(m_cell / m_design,cell);
+    fan power = P_design f_fan(AFR) on/N. Load-based control (calculateMerkelVariableSpeedTower):
+    free convection meets the load -> fan off; full speed cannot meet it -> AFR = 1 (cells are
+    added first if possible); minimum speed (AFR_min) already exceeds it -> AFR_min (the tower
+    over-cools; E+ has no cycling below minimum); otherwise AFR solved in [AFR_min, 1] so that
+    Q(AFR) = load. Pass curves from :func:`merkel_example_curves` or IDF ``Curve`` objects.
+    """
+
+    ua_design: float  # W/K whole tower at design air flow
+    design_air_flow: float  # m3/s
+    design_fan_power: float  # W
+    design_m_water: float  # kg/s
+    fan_power_f_afr: Callable[[float], float]
+    ua_f_afr: Callable[[float], float]
+    ua_f_dtwb: Callable[[float], float]
+    ua_f_wfrr: Callable[[float], float]
+    min_afr: float = 0.2
+    ua_free: float = 0.0
+    air_free: float = 0.0
+    n_cells: int = 1
+    min_frac_flow: float = 0.33
+    max_frac_flow: float = 2.5
+    cell_ctrl: str = "MaxCell"
+    design_wet_bulb: float = 25.56  # constant in the E+ source
+
+    def simulate(self, *, load_W: float, t_in: float, m_water: float, t_db: float, w_air: float,
+                 t_wb: float, p_atm: float = 101325.0, cp_water: float = CP_WATER) -> dict:
+        env = dict(t_db=t_db, w_air=w_air, t_wb=t_wb, p_atm=p_atm, cp_water=cp_water)
+        N = self.n_cells
+        on = cells_on_eplus(m_water, self.design_m_water, N, self.min_frac_flow,
+                            self.max_frac_flow, self.cell_ctrl)
+        per_cell_min = self.design_m_water * self.min_frac_flow / N
+        load = abs(load_W)
+        if load <= 0 or m_water <= 0:
+            return {"T_out": t_in, "afr": 0.0, "fan_power_W": 0.0, "Q_W": 0.0, "cells_on": on,
+                    "mode": "off"}
+
+        def tout(ua, air, mc):
+            return simple_tower_outlet_temp(t_water_in=t_in, m_water=mc, air_flow_m3s=air, ua=ua,
+                                            **env)["T_out"]
+
+        mc = m_water / on
+        t_off = tout(self.ua_free / N, self.air_free / N, mc)
+        q_free = m_water * cp_water * (t_in - t_off)
+        if load <= q_free:
+            return {"T_out": t_off, "afr": 0.0, "fan_power_W": 0.0, "Q_W": q_free,
+                    "cells_on": on, "mode": "free_convection"}
+        ua_c = self.ua_design / N
+        f_wb = self.ua_f_dtwb(self.design_wet_bulb - t_wb)
+        dm_cell = self.design_m_water / N
+
+        def q_at(afr, on_):
+            mc_ = m_water / on_
+            ua_adj = ua_c * f_wb * self.ua_f_afr(afr) * self.ua_f_wfrr(mc_ / dm_cell)
+            t = tout(ua_adj, afr * self.design_air_flow / N, mc_)
+            return m_water * cp_water * (t_in - t), t
+
+        q_full, t_full = q_at(1.0, on)
+        if q_full <= load:
+            while (q_full + 1.0 < load and on < N and m_water / (on + 1) >= per_cell_min):
+                on += 1
+                q_full, t_full = q_at(1.0, on)
+            if q_full <= load:
+                return {"T_out": t_full, "afr": 1.0, "Q_W": q_full, "cells_on": on,
+                        "fan_power_W": self.design_fan_power * self.fan_power_f_afr(1.0) * on / N,
+                        "mode": "full_speed_load_not_met"}
+        q_min, t_min = q_at(self.min_afr, on)
+        if load <= q_min:
+            return {"T_out": t_min, "afr": self.min_afr, "Q_W": q_min, "cells_on": on,
+                    "fan_power_W": self.design_fan_power * self.fan_power_f_afr(self.min_afr) * on / N,
+                    "mode": "min_speed_overcools"}
+        tol = max(1e-3, 1e-7 * load)
+        afr, flag = solve_root(lambda a: load - q_at(a, on)[0], self.min_afr, 1.0, tol, 500)
+        if flag == -2:
+            afr = (load - q_min) / (q_full - q_min)
+        qq, tt = q_at(afr, on)
+        return {"T_out": tt, "afr": afr, "Q_W": qq, "cells_on": on,
+                "fan_power_W": self.design_fan_power * self.fan_power_f_afr(afr) * on / N,
+                "mode": "modulating", "solve_flag": flag}
+
+    @classmethod
+    def from_nominal_capacity(cls, nominal_capacity_W: float, *, curves: dict | None = None,
+                              flow_per_W: float = 5.382e-8, air_per_W: float = 2.76316e-5,
+                              fan_power_per_W: float = 0.0105, free_conv_capacity_frac: float = 0.1,
+                              free_conv_air_frac: float = 0.1, heat_rejection_ratio: float = 1.25,
+                              rho: float = 995.7, **kw) -> "MerkelVSTower":
+        """Autosize as the E+ NominalCapacity method does: water 5.382e-8 m3/s/W, air
+        2.76316e-5 m3/s/W, fan 0.0105 W/W (IDD defaults), UA from :func:`ua_from_nominal_capacity`
+        at design air flow; free convection: air 0.1 x design, UA for 0.1 x the capacity."""
+        cv = curves or merkel_example_curves()
+        air = air_per_W * nominal_capacity_W
+        v = flow_per_W * nominal_capacity_W
+        hi = ua_from_nominal_capacity(nominal_capacity_W, air, heat_rejection_ratio=heat_rejection_ratio,
+                                      design_flow_m3s=v, rho=rho)
+        fr = ua_from_nominal_capacity(free_conv_capacity_frac * nominal_capacity_W,
+                                      free_conv_air_frac * air, heat_rejection_ratio=heat_rejection_ratio,
+                                      design_flow_m3s=v, rho=rho)
+        return cls(ua_design=hi["UA_W_per_K"], design_air_flow=air,
+                   design_fan_power=fan_power_per_W * nominal_capacity_W, design_m_water=rho * v,
+                   ua_free=fr["UA_W_per_K"], air_free=free_conv_air_frac * air, **cv, **kw)
 
 
 # ================================================================================================

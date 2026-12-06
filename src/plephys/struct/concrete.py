@@ -1,7 +1,9 @@
 """ACI 318-19 reinforced concrete: shear, flexure, development, bearing, and spread footing design.
 
 Scope: nonprestressed, normalweight or lightweight (lambda) concrete; footings carrying a
-concentric column load (no moment / eccentricity, uniform soil reaction).
+concentric column load (no moment / eccentricity, uniform soil reaction). Footings with moment
+(kern, partial contact, biaxial), stability, combined and strap footings are in
+``struct.footings``; pile caps (reactions, 13.4.2 shear, strut-and-tie) in ``struct.pile_cap``.
 
 Clause references are ACI 318-19 (Building Code Requirements for Structural Concrete) unless
 stated.  Changes from ACI 318-14 that matter here:
@@ -275,12 +277,35 @@ def _psi_g(fy_psi: float) -> float:
     return 1.3
 
 
+@strict(Atr="inch**2", s="inch")
+def ktr(Atr, s, n: int) -> "Q_":
+    """Transverse reinforcement index Ktr = 40 Atr / (s n) (ACI 318-19 Eq 25.4.2.4b; inch-pound,
+    the 40 carries psi units implicitly). Atr: total area of transverse reinforcement within
+    spacing s crossing the potential plane of splitting; n: number of bars being developed or
+    spliced along that plane. Ktr = 0 is always permitted as a design simplification."""
+    if n < 1:
+        raise ValueError("n >= 1")
+    return Q_(40.0 * mag(Atr, "inch**2") / (mag(s, "inch") * n), "inch")
+
+
+@strict(db="inch", fy="psi", center_spacing="inch", Ktr="inch")
+def ktr_requirement_25_4_2_2(db, fy, center_spacing, Ktr=Q_(0, "inch")) -> dict:
+    """ACI 318-19 25.4.2.2: for longitudinal bars with fy >= 80,000 psi spaced closer than 6 in.
+    on centre, transverse reinforcement shall give Ktr >= 0.5 db. Returns whether the rule
+    applies, the Ktr required and whether the given Ktr satisfies it."""
+    d, y, sc = mag(db, "inch"), mag(fy, "psi"), mag(center_spacing, "inch")
+    applies = y >= 80000 and sc < 6.0
+    req = 0.5 * d if applies else 0.0
+    return {"applies": applies, "Ktr_required": Q_(req, "inch"), "Ktr": Ktr,
+            "ok": (not applies) or mag(Ktr, "inch") >= req - 1e-12}
+
+
 @strict(db="inch", fy="psi", fc="psi", clear_cover="inch", clear_spacing="inch", cb="inch",
-        Ktr="inch")
+        Ktr="inch", center_spacing="inch")
 def development_length_tension(db, fy, fc, lam: float = 1.0, top_bar: bool = False,
                                epoxy: bool = False, clear_cover=None, clear_spacing=None,
                                min_stirrups: bool = False, method: str = "simplified",
-                               cb=None, Ktr=Q_(0, "inch")) -> dict:
+                               cb=None, Ktr=Q_(0, "inch"), center_spacing=None) -> dict:
     """Tension development length ld of a straight deformed bar (ACI 318-19 25.4.2).
 
     simplified (Table 25.4.2.3):
@@ -297,8 +322,8 @@ def development_length_tension(db, fy, fc, lam: float = 1.0, top_bar: bool = Fal
     psi_e 1.5 epoxy with cover < 3 db or clear spacing < 6 db, 1.2 other epoxy, 1.0 uncoated;
     psi_t psi_e <= 1.7; psi_s 0.8 for No. 6 and smaller (general eq only), 1.0 No. 7+;
     psi_g by grade.  ld >= 12 in (25.4.2.1).  sqrt(fc') <= 100 psi (25.4.1.4).
-    Not covered: the Ktr >= 0.5 db requirement for fy >= 80 ksi bars at < 6 in spacing
-    (25.4.2.2) - reported as a flag.
+    25.4.2.2 (fy >= 80 ksi bars at < 6 in centre spacing need Ktr >= 0.5 db): checked when
+    ``center_spacing`` is given (pass Ktr from ``ktr``); otherwise flagged.
     """
     d, y, f = mag(db, "inch"), mag(fy, "psi"), mag(fc, "psi")
     sf = _sqrt_fc(f, lam)
@@ -340,7 +365,9 @@ def development_length_tension(db, fy, fc, lam: float = 1.0, top_bar: bool = Fal
     ld_final = max(ld, 12.0)
     return {"ld": Q_(ld_final, "inch"), "ld_calc": Q_(ld, "inch"), "ld_over_db": ld / d,
             "psi_t": pt, "psi_e": pe, "psi_g": pg, "psi_s": ps, "case1": case1, "form": form,
-            "needs_Ktr_check_25_4_2_2": y >= 80000}
+            "needs_Ktr_check_25_4_2_2": y >= 80000 and center_spacing is None,
+            "Ktr_25_4_2_2": (None if center_spacing is None
+                             else ktr_requirement_25_4_2_2(db, fy, center_spacing, Ktr))}
 
 
 @strict(db="inch", fy="psi", fc="psi")
