@@ -78,3 +78,14 @@ Hidden set: S 6, C 9, E 18, M 23 — so weight electrical and mechanical.
   fallback (rapidocr, `ocr` extra; drops spaces in all-caps lines).
 - Open: footings with moment/eccentricity, pile caps, Ktr rule for fy>=80 ksi; geo angles still accept
   bare degrees; compaction moisture now rejects bare 0.6-2.0 as ambiguous.
+
+### Status after round 3 (2026-12-06) — 840 tests
+Still unverified / known gaps:
+- Grundy-Kabaila with >=2 reshore levels disagrees with CCE Handbook Table 8.2 (code 1.875 vs 1.55-1.75).
+- ASCE 7-22 Kzt parameters; static-regain duct example; Alpert ceiling-jet velocity constants (~2.5% spread).
+- IEEE 80 Annex B.2 values and Schwarz k1/k2 recalled, not read from the standard; IEEE 485, IEEE 519 limits,
+  NEC code-letter table, Kersten/EM 1110-2-2100 FS defaults are overridable defaults from memory.
+- Geo frost/piles/passive/wedges: no published worked example yet (Das, FHWA, UFC 3-130).
+- Towers: EnergyPlus two-speed/Merkel transcribed, not run against EnergyPlus output.
+- ifcopenshell code not run against the container's 0.8.4.
+- piping.insulated_od (nesting rule) differs from tabulated C585; use mech.insulation.c585_insulation.
