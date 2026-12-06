@@ -35,7 +35,9 @@ Net allowable bearing pressure (FS on the ultimate):
   net_convention='das'            : q_all,net = (q_ult - q)/FS         (Das PFE Eq. 3.48)
   The DM7-2 form is the more conservative of the two.
 
-Units: any pint quantities; results in psf/ksf/kip. Angles as degrees (number) or quantities.
+Units: dimensional inputs must be pint quantities (any consistent unit) or strings with units;
+bare numbers raise UnitsError (a bare 0 is accepted). Results in psf/ksf/kip. Angles (phi, beta,
+eta, delta) as bare numbers in DEGREES or angle quantities. FS, phi_b, factors: plain floats.
 """
 
 from __future__ import annotations
@@ -44,8 +46,8 @@ import math
 
 import numpy as np
 
-from ..units import Q_, q
-from ._common import GAMMA_W_PCF, deg, ft, lbf, psf, uw
+from ..units import Q_, q, strict
+from ._common import GAMMA_W_PCF, UW, deg, ft, lbf, psf, uw
 
 METHODS = ("terzaghi", "meyerhof", "hansen", "vesic")
 
@@ -110,6 +112,8 @@ def _overburden_and_gamma(Df, Bg, gamma, gamma_sat, Dw, drained, gw_method):
     return gamma * Df, gamma, 1.0, 1.0, "case 3: Dw >= Df+B (no correction)"
 
 
+@strict(B="ft", Df="ft", c="psf", gamma=UW, L="ft", gamma_sat=UW, Dw="ft", eB="ft", eL="ft",
+        H="lbf", V="lbf", ca="psf", q_overburden="psf", gamma_below=UW)
 def bearing_capacity(B, Df, c, phi, gamma, L=None, method="vesic", FS=None, *, gamma_sat=None,
                      Dw=None, eB=0.0, eL=0.0, H=0.0, V=None, H_along="B", beta=0.0, eta=0.0,
                      shape=None, depth_factors=True, ca=None, q_overburden=None,
@@ -143,8 +147,7 @@ def bearing_capacity(B, Df, c, phi, gamma, L=None, method="vesic", FS=None, *, g
         eB, eL = eL, eB
         H_along = "L" if H_along == "B" else "B"
     df = ft(Df)
-    eb = ft(eB) if hasattr(eB, "units") else float(eB)
-    el = ft(eL) if hasattr(eL, "units") else float(eL)
+    eb, el = ft(eB), ft(eL)
     Bp = b - 2 * abs(eb)
     Lp = l - 2 * abs(el) if math.isfinite(l) else l
     if Bp <= 0 or Lp <= 0:
@@ -172,7 +175,7 @@ def bearing_capacity(B, Df, c, phi, gamma, L=None, method="vesic", FS=None, *, g
         fac["Ngamma"] = float(Ngamma)
     Nc, Nq, Ng = fac["Nc"], fac["Nq"], fac["Ngamma"]
     k = df / b if df <= b else math.atan(df / b)
-    Hh = lbf(H) if hasattr(H, "units") else float(H)
+    Hh = lbf(H)
     A_eff = Bp * (Lp if math.isfinite(Lp) else 1.0)
     Vv = None if V is None else lbf(V)
     if Hh and Vv is None:
@@ -311,6 +314,7 @@ def bearing_capacity(B, Df, c, phi, gamma, L=None, method="vesic", FS=None, *, g
     return out
 
 
+@strict(B="ft", Df="ft", c="psf", gamma=UW, L="ft")
 def bearing_multi_method(B, Df, c, phi, gamma, L=None, FS=None,
                          methods=("terzaghi", "meyerhof", "hansen", "vesic"), **kw) -> dict:
     """Run several widely accepted methods (UFC 3-220-01 2-4.7.1 requires >= 3) and report each
@@ -332,6 +336,7 @@ def bearing_multi_method(B, Df, c, phi, gamma, L=None, FS=None,
             "basis": key}
 
 
+@strict(q_nominal="psf", B_eff="ft", L_eff="ft")
 def lrfd_bearing_resistance(q_nominal, phi_b, B_eff=None, L_eff=None) -> dict:
     """Factored bearing resistance q_R = phi_b q_n (AASHTO LRFD 10.6.3.1; phi_b from the governing
     code, e.g. 0.45-0.50 for theoretical methods in sand/clay -- caller supplies it)."""
@@ -347,6 +352,7 @@ def lrfd_bearing_resistance(q_nominal, phi_b, B_eff=None, L_eff=None) -> dict:
 # --------------------------------------------------------------------------------------------
 
 
+@strict(P="lbf", B="ft", L="ft", M_B="lbf*ft", M_L="lbf*ft")
 def contact_pressure(P, B, L, M_B=0.0, M_L=0.0, n_grid=161) -> dict:
     """Soil contact pressure under a rigid rectangular footing (no tension), B x L.
 
@@ -361,8 +367,8 @@ def contact_pressure(P, B, L, M_B=0.0, M_L=0.0, n_grid=161) -> dict:
     if Pv <= 0:
         raise ValueError("P must be compressive (> 0)")
     b, l = ft(B), ft(L)
-    mb = (float(q(M_B).to("lbf*ft").magnitude) if hasattr(M_B, "units") else float(M_B))
-    ml = (float(q(M_L).to("lbf*ft").magnitude) if hasattr(M_L, "units") else float(M_L))
+    mb = 0.0 if not hasattr(M_B, "units") else float(M_B.to("lbf*ft").magnitude)  # default 0.0
+    ml = 0.0 if not hasattr(M_L, "units") else float(M_L.to("lbf*ft").magnitude)
     eb, el = mb / Pv, ml / Pv
     if abs(eb) >= b / 2 or abs(el) >= l / 2:
         raise ValueError("resultant outside the footing: overturning")
@@ -388,15 +394,21 @@ def contact_pressure(P, B, L, M_B=0.0, M_L=0.0, n_grid=161) -> dict:
                     "distribution": "triangular (partial contact)", "contact_length": Q_(x, "ft"),
                     "contact_fraction": x / w})
         return out
-    r = contact_pressure_numeric(Pv, b, l, eb, el, n_grid)
+    r = _contact_pressure_numeric(Pv, b, l, eb, el, n_grid)
     out.update(r)
     return out
 
 
+@strict(Pv="lbf", b="ft", l="ft", eb="ft", el="ft")
 def contact_pressure_numeric(Pv, b, l, eb, el, n_grid=161) -> dict:
-    """Solve q(x, y) = max(0, a + bx x + by y) with resultant P at (eb, el) on an n x n midpoint
-    grid (plain floats: lbf, ft). Used for biaxial loading outside the kern and as an independent
-    check of the closed forms."""
+    """Solve q(x, y) = max(0, a + bx x + by y) with resultant P at eccentricities (eb, el) on an
+    n x n midpoint grid. Pv a force, b, l, eb, el lengths (all with units). Used for biaxial
+    loading outside the kern and as an independent check of the closed forms."""
+    return _contact_pressure_numeric(lbf(Pv), ft(b), ft(l), ft(eb), ft(el), n_grid)
+
+
+def _contact_pressure_numeric(Pv, b, l, eb, el, n_grid=161) -> dict:
+    """Float core of contact_pressure_numeric (Pv in lbf, lengths in ft)."""
     from scipy.optimize import fsolve
 
     xs = (np.arange(n_grid) + 0.5) / n_grid * b - b / 2
@@ -419,6 +431,7 @@ def contact_pressure_numeric(Pv, b, l, eb, el, n_grid=161) -> dict:
             "plane": tuple(float(v) for v in sol)}
 
 
+@strict(V="lbf", H="lbf", B="ft", L="ft", ca="psf", P_passive="lbf")
 def sliding_check(V, H, B, L=None, phi_base=None, delta=None, ca=0.0, P_passive=0.0,
                   passive_fraction=1.0, FS_required=None) -> dict:
     """Sliding of a footing: R = V tan(delta) + ca A + f_p P_p ; FS = R / H.
@@ -446,6 +459,7 @@ def sliding_check(V, H, B, L=None, phi_base=None, delta=None, ca=0.0, P_passive=
     return out
 
 
+@strict(M_resisting="lbf*ft", M_overturning="lbf*ft")
 def overturning_check(M_resisting, M_overturning, FS_required=None) -> dict:
     Mr = float(q(M_resisting).to("lbf*ft").magnitude)
     Mo = float(q(M_overturning).to("lbf*ft").magnitude)
@@ -456,6 +470,7 @@ def overturning_check(M_resisting, M_overturning, FS_required=None) -> dict:
     return out
 
 
+@strict(V="lbf", M="lbf*ft", B="ft")
 def resultant_location(V, M, B) -> dict:
     """Eccentricity e = M/V of the resultant from the footing centre along B and the middle-third
     (e <= B/6) and middle-half (e <= B/4) checks."""
@@ -468,6 +483,7 @@ def resultant_location(V, M, B) -> dict:
             "x_from_toe": Q_(b / 2 - abs(e), "ft")}
 
 
+@strict(resisting_weights="lbf", uplift="lbf")
 def uplift_check(resisting_weights, uplift, factor=1.0, FS_required=None) -> dict:
     """FS = factor * sum(resisting weights) / uplift (e.g. factor 0.6 for 0.6D)."""
     R = float(factor) * sum(lbf(w) for w in resisting_weights)

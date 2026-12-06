@@ -312,6 +312,7 @@ class Hit:
     snippet: str
     score: float
     status: str
+    provenance: str = "text"     # 'ocr': the clause text was read by OCR (lower confidence)
 
 
 def find_requirement(corpus: Corpus, query: str, value=None, *, current_only: bool = True,
@@ -342,6 +343,7 @@ def find_requirement(corpus: Corpus, query: str, value=None, *, current_only: bo
                 if not vc.ok:
                     continue
                 sc += 1.0
-            hits.append(Hit(rec.label(), rec.relpath, c.label, re.sub(r"\s+", " ", t)[:200], sc, res.status))
+            hits.append(Hit(rec.label(), rec.relpath, c.label, re.sub(r"\s+", " ", t)[:200], sc, res.status,
+                            "ocr" if getattr(c, "ocr", False) else "text"))
     hits.sort(key=lambda h: (-h.score, len(h.snippet)))
     return hits[:limit]

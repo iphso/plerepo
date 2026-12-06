@@ -14,19 +14,23 @@ Embedded regulatory data (federal regulation, stable since 1989):
 - 1926.651(c)(2): ladder / means of egress in trenches 4 ft or deeper, max 25 ft lateral travel.
 - 1926.651(j)(2): spoil / equipment kept at least 2 ft from the edge.
 - 1926.651(g)(1): atmospheric testing where hazardous atmosphere could exist, deeper than 4 ft.
+
+Units: depths, widths and lengths must carry units (bare numbers raise UnitsError; a bare 0 is
+accepted). Slopes slope_h_per_v (H:V) are plain floats.
 """
 
 from __future__ import annotations
 
 import math
 
-from ..units import Q_, q
+from ..units import Q_, q, strict
 from ._common import ft
 
 OSHA_SLOPES_H_PER_V = {"stable_rock": 0.0, "A": 0.75, "B": 1.0, "C": 1.5}
 OSHA_SLOPE_DEG = {"stable_rock": 90.0, "A": 53.0, "B": 45.0, "C": 34.0}
 
 
+@strict(depth="ft")
 def osha_max_slope(soil_type, depth, short_term=False) -> dict:
     """Maximum allowable slope (H:V) for a sloped excavation per 1926 Subpart P App. B Table B-1.
     Raises for depth >= 20 ft (PE design required). short_term applies only to Type A, depth
@@ -49,6 +53,7 @@ def osha_max_slope(soil_type, depth, short_term=False) -> dict:
             "benching_allowed": t in ("A", "B"), "note": note}
 
 
+@strict(depth="ft")
 def osha_requirements(depth) -> dict:
     d = ft(depth)
     return {"protective_system_required": d >= 5,
@@ -58,6 +63,7 @@ def osha_requirements(depth) -> dict:
             "spoil_setback": Q_(2, "ft")}
 
 
+@strict(depth="ft", bottom_width="ft", vertical_lower="ft")
 def trench_section(depth, bottom_width, slope_h_per_v, vertical_lower=0.0) -> dict:
     """Cross-section of a trench with both sides sloped at m H:1V above an optional vertical lower
     portion (e.g. OSHA Type A 3.5-ft vertical lower part). Area A = b h_v + (b + m h_s) h_s with
@@ -70,6 +76,7 @@ def trench_section(depth, bottom_width, slope_h_per_v, vertical_lower=0.0) -> di
     return {"area": Q_(A, "ft**2"), "top_width": Q_(b + 2 * m * hs, "ft")}
 
 
+@strict(depth="ft", bottom_width="ft", length="ft", vertical_lower="ft")
 def trench_volume(depth, bottom_width, length, slope_h_per_v, vertical_lower=0.0,
                   end_slopes=False) -> "Q_":
     """Trench volume. end_slopes=False: section area x length (vertical ends / continuous run).
@@ -80,6 +87,7 @@ def trench_volume(depth, bottom_width, length, slope_h_per_v, vertical_lower=0.0
     return (sec["area"] * q(length)).to("yd**3")
 
 
+@strict(B_base="ft", L_base="ft", depth="ft", vertical_bottom="ft")
 def pit_volume(B_base, L_base, depth, slope_h_per_v, vertical_bottom=0.0) -> dict:
     """Volume of a rectangular pit with a B x L base, all four sides sloped at m H:1V above an
     optional vertical bottom portion, by the prismoidal formula
@@ -98,6 +106,7 @@ def pit_volume(B_base, L_base, depth, slope_h_per_v, vertical_bottom=0.0) -> dic
                                                                   + 4 / 3 * m * m * hs**3, "ft**3").to("yd**3")}
 
 
+@strict(B="ft", L="ft", depth="ft", working_room="ft", vertical_max_depth="ft")
 def footing_excavation(B, L, depth, working_room="1 ft", slope_h_per_v=1.5,
                        vertical_max_depth=0.0) -> dict:
     """Open-cut excavation for a footing: base (B + 2 wr) x (L + 2 wr); vertical sides when
@@ -113,9 +122,11 @@ def footing_excavation(B, L, depth, working_room="1 ft", slope_h_per_v=1.5,
     return r
 
 
+@strict(depth="ft", bottom_width="ft", benches="ft")
 def benched_section(depth, bottom_width, benches) -> dict:
     """Cross-section area of a symmetrical benched trench. benches: list of (rise, tread) from the
-    bottom up (each side). Width grows by 2*tread after each rise. Returns area and top width.
+    bottom up (each side), both lengths with units. Width grows by 2*tread after each rise.
+    Returns area and top width.
     Check bench rises against App. B (first bench max 4 ft in Type A/B cohesive soils)."""
     w = ft(bottom_width)
     A = 0.0

@@ -16,7 +16,11 @@ NPSH and power.
 References: DOE-HDBK-1012/3-92 Module 5 (pump laws, parallel/series, NPSH); Karassik, Pump
 Handbook 4e ch. 2; Hydraulic Institute ANSI/HI 9.6.1 (NPSH margin) and 1.3; Cengel & Cimbala
 Fluid Mechanics ch. 14 (operating point, affinity laws).
-Units: flow gpm, head ft of the pumped liquid, unless pint quantities say otherwise.
+Units: outputs in flow gpm, head ft of the pumped liquid. Every dimensional INPUT (catalogue
+flows/heads/NPSHr, duty flows, static head, component drops, k, powers, temperatures) must carry
+units ("600 gpm", Q_([0, 150, 300], "gpm")); bare numbers are refused (UnitsError). Efficiencies,
+speed/diameter ratios, SG and stage counts are plain floats. Exception: operating_point_quadratic
+is a pure closed-form check on bare coefficients in one consistent unit set.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from CoolProp.CoolProp import PropsSI
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import brentq
 
-from ..units import Q_, mag, q
+from ..units import Q_, mag, q, require, strict
 from . import piping
 
 G = 9.80665
@@ -59,13 +63,21 @@ def _fit(x, y, kind):
     raise ValueError("kind must be quadratic, cubic, pchip or linear")
 
 
+def _seq(xs, unit, name):
+    """Catalogue column: a pint array quantity or a list of scalars, each with units."""
+    if hasattr(xs, "units"):
+        return list(np.atleast_1d(require(xs, unit, name)))
+    return require(list(xs), unit, name)
+
+
 @dataclass
 class PumpCurve:
     """One pump (or a derived arrangement) from catalogue points.
 
-    flows / heads: catalogue points (gpm, ft or pint lists). fit: 'quadratic' (default; the usual
+    flows / heads: catalogue points with units (e.g. Q_([0, 300, 600], "gpm"), or lists of
+    quantities / strings like "300 gpm"). fit: 'quadratic' (default; the usual
     hand-calc form H = a + bQ + cQ^2), 'cubic', 'pchip' (passes through every point), 'linear'.
-    eff: optional efficiencies (fraction) at the same flows; npshr: optional NPSHr (ft).
+    eff: optional efficiencies (fraction) at the same flows; npshr: optional NPSHr (lengths).
     """
     flows: list
     heads: list
@@ -85,15 +97,15 @@ class PumpCurve:
     coeffs: object = field(init=False, default=None)
 
     def __post_init__(self):
-        self._qp = [mag(x, "gpm") if hasattr(x, "units") else float(x) for x in self.flows]
-        self._hp = [mag(x, "ft") if hasattr(x, "units") else float(x) for x in self.heads]
+        self._qp = [mag(x, "gpm") for x in _seq(self.flows, "gpm", "flows")]
+        self._hp = [mag(x, "ft") for x in _seq(self.heads, "ft", "heads")]
         if any(b <= a for a, b in zip(self._qp, self._qp[1:])):
             raise ValueError("catalogue flows must be strictly increasing")
         self._h, self.coeffs = _fit(self._qp, self._hp, self.fit)
         if self.eff is not None:
             self._e, _ = _fit(self._qp, [float(e) for e in self.eff], "pchip")
         if self.npshr is not None:
-            npv = [mag(x, "ft") if hasattr(x, "units") else float(x) for x in self.npshr]
+            npv = [mag(x, "ft") for x in _seq(self.npshr, "ft", "npshr")]
             self._n, _ = _fit(self._qp, npv, "pchip")
 
     # -- the single-unit base curve in its own catalogue units ---------------------------------
@@ -103,7 +115,7 @@ class PumpCurve:
         return Q_(self._qp[-1] * self.q_scale * self.n_parallel, "gpm")
 
     def _q_unit(self, flow) -> float:
-        Qg = mag(flow, "gpm") if hasattr(flow, "units") else float(flow)
+        Qg = mag(require(flow, "gpm", "flow", allow_none=False), "gpm")
         qu = Qg / self.n_parallel / self.q_scale
         if not self.extrapolate and (qu > self._qp[-1] * (1 + 1e-9) or qu < -1e-12):
             raise ValueError(
@@ -155,6 +167,7 @@ class PumpCurve:
         return self.head(Q_(0, "gpm"))
 
 
+@strict(flow="gpm", head="ft", power="W")
 def affinity_point(flow, head, power=None, speed_ratio=1.0, diameter_ratio=1.0) -> dict:
     """Scale one duty point by the affinity laws (Q2 = Q1 r, H2 = H1 r^2, P2 = P1 r^3)."""
     r = float(speed_ratio) * float(diameter_ratio)
@@ -177,13 +190,20 @@ class Component:
     Q_rated: object
     dp_max: object | None = None
 
+    def __post_init__(self):
+        self.dp_rated = require(self.dp_rated, ("ft", "psi"), f"Component {self.name!r} dp_rated",
+                                allow_none=False)
+        self.Q_rated = require(self.Q_rated, "gpm", f"Component {self.name!r} Q_rated",
+                               allow_none=False)
+        self.dp_max = require(self.dp_max, ("ft", "psi"), f"Component {self.name!r} dp_max")
+
 
 @dataclass
 class SystemCurve:
     """Required head H(Q, n) = static + k Q^2 + shared losses at Q + per-unit losses at Q/n.
 
-    static: static lift (ft), positive when the pump lifts the liquid.
-    k: pure quadratic coefficient (ft per gpm^2).
+    static: static lift (a length), positive when the pump lifts the liquid.
+    k: pure quadratic coefficient H = k Q^2 with units, e.g. Q_(1.5e-4, "ft/gpm**2").
     shared_segments / shared_components: on the common path (carry the total flow).
     per_unit_segments / per_unit_components: duplicated for EACH parallel unit (its own hose,
       strainer), evaluated at that unit's share Q/n and counted once (the paths are in parallel).
@@ -198,6 +218,11 @@ class SystemCurve:
     fl: dict | None = None
     seg_kw: dict = field(default_factory=dict)
 
+    def __post_init__(self):
+        self.static = require(self.static, "ft", "static", allow_none=False)
+        self.k = require(self.k, "ft/gpm**2", "k", allow_none=False)
+        self._k = mag(self.k, "ft/gpm**2")
+
     def _comp_head(self, c: Component, flow):
         dp = q(c.dp_rated)
         h = dp.to("ft") if dp.dimensionality == Q_(1, "ft").dimensionality else \
@@ -206,9 +231,9 @@ class SystemCurve:
         return h * r * r
 
     def breakdown(self, flow, n_units=1) -> dict:
-        Qt = q(flow).to("gpm")
+        Qt = require(flow, "gpm", "flow", allow_none=False).to("gpm")
         Qu = Qt / n_units
-        rows = {"static": q(self.static).to("ft"), "k_Q2": Q_(self.k * Qt.m**2, "ft")}
+        rows = {"static": q(self.static).to("ft"), "k_Q2": Q_(self._k * Qt.m**2, "ft")}
         for s in self.shared_segments:
             rows[f"pipe:{s.name}"] = piping.segment_loss(s, Qt, self.fl, **self.seg_kw)["h"]
         for c in self.shared_components:
@@ -224,6 +249,7 @@ class SystemCurve:
 
     def component_checks(self, flow, n_units=1) -> list:
         """Each component's scaled drop vs its allowable (dp_max)."""
+        flow = require(flow, "gpm", "flow", allow_none=False)
         out = []
         for c, Qc in [(c, q(flow)) for c in self.shared_components] + \
                      [(c, q(flow) / n_units) for c in self.per_unit_components]:
@@ -268,7 +294,9 @@ def operating_point(pump: PumpCurve, system: SystemCurve, n_units=1) -> dict:
 
 
 def operating_point_quadratic(a, b, c, H_static, k) -> float:
-    """Closed form for pump H = a + bQ + cQ^2 and system H = H_s + kQ^2 (consistent units):
+    """Closed form for pump H = a + bQ + cQ^2 and system H = H_s + kQ^2. Deliberately takes BARE
+    coefficients in one consistent unit set (e.g. ft and gpm; returns Q in that flow unit): it is
+    an independent algebraic check on operating_point, not a units-aware tool.
     (c - k) Q^2 + b Q + (a - H_s) = 0, positive root."""
     A, B, C = c - k, b, a - H_static
     if abs(A) < 1e-300:
@@ -283,6 +311,7 @@ def operating_point_quadratic(a, b, c, H_static, k) -> float:
     return min(pos)
 
 
+@strict(flow="gpm")
 def check_duty(pump: PumpCurve, system: SystemCurve, flow, n_units=1) -> dict:
     """Can n_units parallel units deliver `flow` against the system? Each unit runs at flow/n and
     must develop the system head (with per-unit terms at flow/n). margin = (H_avail - H_req) /
@@ -299,6 +328,7 @@ def check_duty(pump: PumpCurve, system: SystemCurve, flow, n_units=1) -> dict:
             "flow_per_unit": q(flow).to("gpm") / n_units, "breakdown": system.breakdown(flow, n_units)}
 
 
+@strict(flow="gpm")
 def min_units_for_duty(pump: PumpCurve, system: SystemCurve, flow, n_max=6) -> dict:
     """Smallest number of parallel units that delivers `flow` against the system."""
     for n in range(1, n_max + 1):
@@ -312,37 +342,45 @@ def min_units_for_duty(pump: PumpCurve, system: SystemCurve, flow, n_max=6) -> d
 # Power, NPSH, specific speed
 # ---------------------------------------------------------------------------------------------
 
+@strict(flow="gpm", head="ft", rho="kg/m**3")
 def hydraulic_power(flow, head, rho=Q_(998.2, "kg/m**3")) -> "Q_":
     """Water power P_w = rho g Q H."""
     return (q(rho) * Q_(G, "m/s**2") * q(flow) * q(head)).to("kW")
 
 
+@strict(flow="gpm", head="ft", rho="kg/m**3")
 def brake_power(flow, head, eff_pump, rho=Q_(998.2, "kg/m**3")) -> "Q_":
     """Shaft (brake) power = rho g Q H / eta_pump."""
     return (hydraulic_power(flow, head, rho) / float(eff_pump)).to("kW")
 
 
+@strict(flow="gpm", head="ft")
 def bhp_us(flow, head, eff_pump, sg=1.0) -> "Q_":
     """US hand form: BHP = Q[gpm] H[ft] SG / (3960 eta). (3960 = 33000 ft*lbf/min/hp / 8.333 lb/gal)"""
     return Q_(mag(flow, "gpm") * mag(head, "ft") * float(sg) / (3960 * float(eff_pump)), "hp")
 
 
+@strict(shaft_power="W")
 def motor_input(shaft_power, eff_motor, eff_drive=1.0) -> "Q_":
     """Electrical input = shaft / (eta_motor eta_drive)."""
     return (q(shaft_power) / (float(eff_motor) * float(eff_drive))).to("kW")
 
 
+@strict(demand="W", available="W")
 def power_check(demand, available) -> dict:
     """Electrical demand vs available supply; margin = (avail - demand)/avail."""
     d, a = q(demand).to("kW"), q(available).to("kW")
     return {"demand": d, "available": a, "margin": float(((a - d) / a).m), "ok": bool(d <= a)}
 
 
+@strict(T="degC")
 def vapor_pressure(T) -> "Q_":
     """Water saturation pressure at T (CoolProp IAPWS-95)."""
     return Q_(PropsSI("P", "T", mag(T, "K"), "Q", 0, "Water"), "Pa")
 
 
+@strict(T="degC", z_suction="ft", h_loss_suction="ft", P_surface="psi", rho="kg/m**3",
+        V_suction="ft/s")
 def npsh_available(T, z_suction, h_loss_suction, P_surface=Q_(14.696, "psi"), rho=None,
                    V_suction=None) -> dict:
     """NPSHa = (P_surface - P_vapor)/(rho g) + z_s - h_fs  [+ V^2/2g if P_surface is a gauge
@@ -358,11 +396,13 @@ def npsh_available(T, z_suction, h_loss_suction, P_surface=Q_(14.696, "psi"), rh
     return {"NPSHa": npsha, "h_pressure": hp, "P_vapor": pv.to("psi")}
 
 
+@strict(npsha="ft", npshr="ft")
 def npsh_margin(npsha, npshr, ratio_required=1.0) -> dict:
     ratio = float((q(npsha) / q(npshr)).to("").magnitude)
     return {"ratio": ratio, "ok": ratio >= ratio_required, "margin": q(npsha) - q(npshr)}
 
 
+@strict(flow="gpm", head="ft")
 def specific_speed(rpm, flow, head, stages=1) -> float:
     """US specific speed N_s = N sqrt(Q[gpm]) / H[ft per stage]^0.75 at BEP."""
     return float(rpm) * math.sqrt(mag(flow, "gpm")) / (mag(head, "ft") / stages) ** 0.75

@@ -90,6 +90,7 @@ class Ref:
     path: str = ""
     start: int = 0
     date: object = None        # 'UFC 3-520-01, dated 06 October 2015' -> that edition's date
+    parent: bool = False       # 'Annual Supplement to NIST HB 135': doc is the PARENT of the document meant
 
     def label(self) -> str:
         s = self.doc or "?"
@@ -148,6 +149,47 @@ def _title_key_words(rec: DocRecord) -> list[str]:
     return [w for w in words if not re.fullmatch(r"\d{1,2}", w) or len(words) <= 2]
 
 
+_HASHES: dict = {}
+
+
+def same_bytes(a: DocRecord, b: DocRecord) -> bool:
+    """Byte-identical files (the same document filed twice)."""
+    import hashlib
+    import os
+    try:
+        if os.path.getsize(a.path) != os.path.getsize(b.path):
+            return False
+        for r in (a, b):
+            if r.path not in _HASHES:
+                _HASHES[r.path] = hashlib.sha1(Path(r.path).read_bytes()).hexdigest()
+        return _HASHES[a.path] == _HASHES[b.path]
+    except OSError:
+        return False
+
+
+def _unrelated_copies(a: DocRecord, b: DocRecord) -> bool:
+    """Two files with nothing that orders them (no revision, no status of their own, not both dated)
+    are only one document's revisions if they look like it: same folder, same type and file names
+    that differ in more than a number. 'drawings/README.txt' vs 'review/README.txt', 'Data_2022.csv'
+    vs 'Data_2023.csv' and 'Psychrometrics.cc' vs '.hh' are different documents, not an unorderable
+    revision pair."""
+    if a.revision.scheme != "none" or b.revision.scheme != "none" or a.self_status or b.self_status:
+        return False
+    pa, pb = Path(a.path), Path(b.path)
+
+    def nums(p):   # numbers in the name other than years / dates ('BP-2' vs 'BP-3')
+        return [n for n in re.findall(r"\d+", p.stem) if not re.fullmatch(r"(?:19|20)\d{2}|\d{6,8}", n)]
+    if nums(pa) != nums(pb):
+        return True
+    if a.kind in ("csv", "json") and b.kind in ("csv", "json") and pa.stem != pb.stem:
+        return True   # 'Station_Data_2029.csv' / '_2030.csv': a data series, not editions
+    if a.date and b.date:
+        return False
+    if pa.parent != pb.parent or pa.suffix.lower() != pb.suffix.lower():
+        return True
+    return re.findall(r"\d+", pa.stem) != re.findall(r"\d+", pb.stem)
+
+
 def group_families(records: list[DocRecord]) -> dict[str, list[DocRecord]]:
     """Group revisions/editions of the same document. Same id AND compatible title words."""
     parent = list(range(len(records)))
@@ -163,7 +205,10 @@ def group_families(records: list[DocRecord]) -> dict[str, list[DocRecord]]:
     for i in range(len(records)):
         for j in range(i + 1, len(records)):
             wi, wj = set(words[i]), set(words[j])
-            if keys[i] and keys[i] == keys[j]:
+            if keys[i] and keys[i] == keys[j] and records[i].parent_ids and records[j].parent_ids and \
+                    not {_ids.compact(p) for p in records[i].parent_ids} & {_ids.compact(p) for p in records[j].parent_ids}:
+                same = False   # 'BP-2 / S-101' and 'BP-3 / S-101': one sheet number in two packages
+            elif keys[i] and keys[i] == keys[j]:
                 ri, rj = records[i], records[j]
 
                 def _marked(r):
@@ -182,6 +227,10 @@ def group_families(records: list[DocRecord]) -> dict[str, list[DocRecord]]:
                 same = bool(wi) and _ids.jaccard(wi, wj) >= 0.75
             else:
                 same = False
+            if same and _unrelated_copies(records[i], records[j]):
+                same = False
+            if not same and (keys[i] == keys[j]) and same_bytes(records[i], records[j]):
+                same = True    # one document filed twice
             if same:
                 parent[find(i)] = find(j)
     fams: dict[int, list[DocRecord]] = defaultdict(list)
@@ -217,6 +266,17 @@ _REV_RX = re.compile(r"\b((?i:rev(?:ision)?)\.?\s*(?i:no\.?\s*)?(?:[A-Z]{1,2}\d{
 _PRONOUN = re.compile(r"\b(it|them)\b(?!\s+(?:is|was|has))", re.I)
 
 
+_HYPOTHETICAL = re.compile(r"\b(?:may|might|could|would|shall|will|should|can|if|unless|when|deemed|be|being)"
+                           r"(?:\s+(?:not|also|hereafter|later|subsequently|thereby|automatically))?\s*$", re.I)
+_BY_AGENT = re.compile(r"\bby\s+(?:the\s+)?$", re.I)
+
+
+def _hypothetical(sent: str, at: int) -> bool:
+    """'... as such may be superseded from time to time', 'being deemed withdrawn': a status that
+    is conditional or in the future says nothing about the document now."""
+    return bool(_HYPOTHETICAL.search(sent[max(0, at - 40):at]))
+
+
 def _sentences(text: str) -> list[str]:
     out = []
     for block in re.split(r"\n\s*\n", text):
@@ -244,10 +304,10 @@ def _sentences(text: str) -> list[str]:
 def _refs_in(sent: str, known: set[str]) -> list[Ref]:
     refs: list[Ref] = []
     for r in _ids.find_refs(sent):
-        refs.append(Ref(r.id, NONE, "", "", "", r.start))
+        refs.append(Ref(r.id, NONE, "", "", "", r.start, parent=_ids.is_parent_ref(sent, r.start)))
     for r in _ids.find_project_refs(sent, known):
         if not any(abs(x.start - r.start) < 2 for x in refs):
-            refs.append(Ref(r.id, NONE, "", "", "", r.start))
+            refs.append(Ref(r.id, NONE, "", "", "", r.start, parent=_ids.is_parent_ref(sent, r.start)))
     for m in _SELF_RX.finditer(sent):
         refs.append(Ref("SELF", NONE, "", "", "", m.start()))
     refs.sort(key=lambda r: r.start)
@@ -283,16 +343,18 @@ def _refs_in(sent: str, known: set[str]) -> list[Ref]:
     ctx = None
     for r in refs:
         if r.doc is not None:
-            ctx = r.doc
+            ctx = r
             continue
         nxt = [x for x in ids_in if x.start > r.start]
         gap = sent[r.start:nxt[0].start] if nxt else ""
         if nxt and re.fullmatch(r"\S+(?:\s+\S+)?\s+of\s+(?:the\s+)?", gap):
-            r.doc = nxt[0].doc
+            r.doc, r.parent = nxt[0].doc, nxt[0].parent
         elif ctx is not None:
-            r.doc = ctx
+            # 'Annual Supplement to NIST HB 135, 2024 edition | superseded by the 2025 edition':
+            # the edition is one of the supplement, so it inherits the parent reading
+            r.doc, r.parent = ctx.doc, ctx.parent
         elif len(distinct) == 1 and not any(x.doc == "SELF" for x in refs):
-            r.doc = ids_in[0].doc
+            r.doc, r.parent = ids_in[0].doc, ids_in[0].parent
         else:
             r.doc = "SELF"
     return refs
@@ -358,6 +420,9 @@ def extract_statements(rec: DocRecord, known: set[str], max_chars: int = 80000) 
                                  Ref("ALL_PREVIOUS"), snippet, origin, 2.5))
             handled = True
         for m in _SUP_BY.finditer(sent):
+            if _hypothetical(sent, m.start()):
+                handled = True
+                continue
             before = [r for r in refs if r.start < m.start()]
             after = [r for r in refs if r.start > m.start()]
             subj = before[-1] if before else None
@@ -388,6 +453,8 @@ def extract_statements(rec: DocRecord, known: set[str], max_chars: int = 80000) 
             handled = True
         # refs right after 'superseded by' are the superseding document, never a status subject
         superseders = {id(r) for m in _SUP_BY.finditer(sent) for r in refs if 0 <= r.start - m.end() <= 6}
+        # 'Superseded on | 04/30/2025 by CEL-2025-Q2': whatever follows 'by' is the agent, not the subject
+        superseders |= {id(r) for r in refs if r.doc not in (None, "SELF") and _BY_AGENT.search(sent[max(0, r.start - 12):r.start])}
         refs_status = [r for r in refs if id(r) not in superseders]
         # ---- status words about a referenced doc
         clauses = re.split(r";|(?<=\.)\s", sent) if not is_row else [sent]
@@ -401,6 +468,8 @@ def extract_statements(rec: DocRecord, known: set[str], max_chars: int = 80000) 
                 if st in ("issued",):
                     continue
                 if handled and st in ("superseded", "cancelled"):
+                    continue
+                if st in NEGATIVE and _hypothetical(cl, m.start()):
                     continue
                 k = cstart + m.start()
                 its = re.search(r"\bits\s+(?:\w+\s+){0,2}?(Table|Section|Paragraph|Clause|Figure|Note|Appendix|"
@@ -614,6 +683,17 @@ class Corpus:
                     if tw <= rw or _ids.jaccard(tw, rw) >= 0.6:
                         scored.append(r)
                 cands = scored
+        return self._by_rev(cands, rev)
+
+    def match_children(self, parent: str, rev: Rev = NONE) -> list[DocRecord]:
+        """Records that describe themselves as a companion of ``parent`` ('Annual Supplement to NIST
+        Handbook 135', 'Commentary on ...'), filtered by the revision / edition asked for."""
+        k = _ck(parent)
+        cands = [r for r in self.records if any(_ck(p) == k for p in r.parent_ids)]
+        return self._by_rev(cands, rev)
+
+    @staticmethod
+    def _by_rev(cands: list[DocRecord], rev: Rev) -> list[DocRecord]:
         if rev.scheme != "none":
             same = [r for r in cands if r.revision.scheme == rev.scheme and r.revision.key == rev.key]
             if not same and rev.scheme == "edition":
@@ -632,6 +712,8 @@ class Corpus:
         if orec is not None and ref.doc not in (None, "SELF") and ref.rev.scheme == "none" and orec.doc_id and \
                 _ids.compact(ref.doc) == _ids.compact(orec.doc_id):
             return [orec]   # a document naming its own number without a revision talks about itself
+        if ref.parent and ref.doc not in (None, "SELF"):
+            return self.match_children(ref.doc, ref.rev)
         hits = self.match(ref.doc, ref.rev, origin)
         if ref.doc not in (None, "SELF"):
             hits = [r for r in hits if r.kind not in ("json", "csv") or
@@ -649,8 +731,24 @@ class Corpus:
                 return hits
         refs = _ids.find_refs(txt)
         out = []
+        parents = [r for r in refs[:3] if _ids.is_parent_ref(txt, r.start)]
+        # a narrow PDF cell wraps mid-word ('Tentati\nve Map\nApprov\nal'): offer both readings
+        title = txt.replace("\n", " ")
+        if "\n" in txt:
+            title += " " + re.sub(r"(?<=[a-z])\n(?=[a-z])", "", txt).replace("\n", " ")
         for r in refs[:3]:
-            out.extend(self.match(r.id, row.rev, title=txt))
+            if r not in parents:
+                out.extend(self.match(r.id, row.rev, title=title))
+        if len(set(out)) > 1:
+            # 'TM-22-500041 (approved 03/14/2022)': the dated issue, when one candidate carries that date
+            dates = {d.date for d in find_dates(txt)} | ({row.date} if row.date else set())
+            dated = [r for r in out if r.date in dates or (r.edition_date and r.edition_date in dates)]
+            if dated:
+                out = dated
+        if refs and not out:
+            # 'Annual Supplement to NIST Handbook 135, 2025 edition': the row names a companion
+            for r in parents:
+                out.extend(self.match_children(r.id, row.rev))
         if not refs:
             out = self.match(None, row.rev, title=txt)
         return list(dict.fromkeys(out))
@@ -702,7 +800,13 @@ class Corpus:
                 subj_id = origin_rec.doc_id if s.subject.doc == "SELF" and origin_rec else s.subject.doc
                 obj_id = origin_rec.doc_id if s.obj.doc == "SELF" and origin_rec else s.obj.doc
                 same_id = bool(subj_id and obj_id and _ids.compact(subj_id) == _ids.compact(obj_id))
-                sup_label = newer[0].label() if newer else (
+                named = newer
+                if not named and s.subject.rev.scheme != "none" and subj_id:
+                    # 'Rev C supersedes Rev A' where the Rev C file's content says Rev D: name that file,
+                    # not a 'Rev C' that is no record (the mismatch itself is flagged on the file)
+                    named = [r for r in self.records if r.doc_id and _ck(r.doc_id) == _ck(subj_id)
+                             and r.name_revision.scheme != "none" and compare(r.name_revision, s.subject.rev) == 0]
+                sup_label = named[0].label() if named else (
                     f"{subj_id or '?'} {s.subject.rev.label if s.subject.rev.scheme != 'none' else ''}".strip())
                 for r in older:
                     if r.path in newer_paths:
@@ -770,11 +874,13 @@ class Corpus:
         for fam, members in self.families.items():
             if len(members) < 2:
                 continue
+            self_neg = {m.path for m in members
+                        if any(e.status in NEGATIVE and e.weight >= 2.0 for e in m.self_status)}
             for a in members:
                 newer = []
                 for b in members:
-                    if a is b:
-                        continue
+                    if a is b or b.path in self_neg:
+                        continue   # a copy marked superseded / cancelled on itself supersedes nothing
                     c = compare(a.revision, b.revision, letters_before_numbers=self.letters_before_numbers)
                     if c == -1:
                         newer.append(b)
@@ -790,11 +896,16 @@ class Corpus:
             for i, a in enumerate(members):
                 for b in members[i + 1:]:
                     c = compare(a.revision, b.revision, letters_before_numbers=self.letters_before_numbers)
+                    if same_bytes(a, b):
+                        notes[a.path].append(f"identical copy: {b.relpath}")
+                        notes[b.path].append(f"identical copy: {a.relpath}")
+                        continue
                     if c is None and not (a.date and b.date and a.date != b.date) and a.kind == b.kind:
                         self.ambiguities.append(
                             f"[{fam}] cannot order {a.relpath} ({a.revision.label or 'no rev'}, {a.date}) vs "
                             f"{b.relpath} ({b.revision.label or 'no rev'}, {b.date}); relying on explicit statements only")
-                    elif c == 0 and a.kind == b.kind and a.date == b.date:
+                    elif c == 0 and a.kind == b.kind and a.date == b.date and \
+                            not ({a.path, b.path} & self_neg):   # a marked superseded print is no rival
                         self.ambiguities.append(f"[{fam}] same revision twice: {a.relpath} and {b.relpath}")
 
         # decide
@@ -825,7 +936,7 @@ class Corpus:
             elif prelim and not pos:
                 status = "preliminary"
             if status == "current" and not pos and len(self.families[fam]) > 1:
-                others_cur = [m for m in self.families[fam] if m is not r and
+                others_cur = [m for m in self.families[fam] if m is not r and not same_bytes(m, r) and
                               not any(e.status in NEGATIVE and e.weight >= 1.0 for e in ev[m.path])]
                 if others_cur:
                     status = "unknown"
@@ -835,10 +946,22 @@ class Corpus:
                     self.ambiguities.append(
                         f"[{fam}] more than one member could govern: {r.relpath} and "
                         + ", ".join(m.relpath for m in others_cur))
+            if r.doctext is not None and r.doctext.ocr_pages:
+                notes[r.path].append(f"text of pages {r.doctext.ocr_pages[:10]} read by OCR "
+                                     f"({r.doctext.ocr.get('engine')}): lower confidence, check ids/revisions on the image")
             if r.flags and any(f.startswith("REVISION MISMATCH") for f in r.flags):
                 notes[r.path].append("revision in file name and content disagree")
+            sb = sorted(sup_by[r.path]) if status in NEGATIVE else []
+            # 'E-601, E-601 Rev C': the bare number adds nothing to the revision that names it
+            sb = [x for x in sb if not any(y != x and y.startswith(x + " ") for y in sb)]
+            if r.label() in sb:
+                # 'T-501 superseded by T-501': name the successor's file, the label cannot tell them apart
+                succ = [m for m in self.families[fam] if m is not r and m.label() == r.label()
+                        and not any(e.status in NEGATIVE and e.weight >= 2.0 for e in ev[m.path])]
+                sb = sorted({x for x in sb if x != r.label()} | {f"{m.label()} ({m.name})" for m in succ}) \
+                    if succ else sb
             res = Resolution(r, fam, status, status in ("current", "preliminary") , evs,
-                             sorted(sup_by[r.path]) if status in NEGATIVE else [], partial[r.path], notes[r.path])
+                             sb, partial[r.path], notes[r.path])
             if status == "preliminary":
                 res.notes.append("preliminary issue: citable only if nothing later exists; check")
             self.resolutions[r.path] = res

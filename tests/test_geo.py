@@ -140,11 +140,11 @@ def test_contact_pressure_closed_forms_vs_numeric():
     # triangle: e = 2.5 ft > B/6: qmax = 2P / (3 L (B/2 - e)) = 2.667 ksf, contact 7.5 ft
     r = gb.contact_pressure(P, FT(10), FT(10), M_B=Q_(250, "kip*ft"))
     assert mag(r["q_max"], "ksf") == pytest.approx(2.6667, rel=1e-4)
-    n = gb.contact_pressure_numeric(100e3, 10.0, 10.0, 2.5, 0.0, 201)
+    n = gb.contact_pressure_numeric(Q_(100e3, "lbf"), FT(10.0), FT(10.0), FT(2.5), FT(0.0), 201)
     assert mag(n["q_max"], "ksf") == pytest.approx(2.6667, rel=2e-3)
     # biaxial inside the kern: numeric equals P/A (1 + 6eB/B + 6eL/L)
     k = gb.contact_pressure(P, FT(10), FT(16), M_B=Q_(50, "kip*ft"), M_L=Q_(80, "kip*ft"))
-    n = gb.contact_pressure_numeric(100e3, 10.0, 16.0, 0.5, 0.8, 201)
+    n = gb.contact_pressure_numeric(Q_(100e3, "lbf"), FT(10.0), FT(16.0), FT(0.5), FT(0.8), 201)
     assert k["in_kern"] and mag(k["q_max"], "ksf") == pytest.approx(mag(n["q_max"], "ksf"), rel=2e-3)
 
 
@@ -170,8 +170,8 @@ def test_newmark_corner_das_table(m, n, I):
 
 @pytest.mark.parametrize("z,x,y", [(2, 0, 0), (6, 3, 4), (15, 12, -3)])
 def test_boussinesq_closed_form_vs_integration(z, x, y):
-    a = gs.stress_rectangle(PSF(1000), FT(10), FT(16), FT(z), x, y)
-    b = gs.stress_rectangle_numeric(PSF(1000), FT(10), FT(16), FT(z), x, y)
+    a = gs.stress_rectangle(PSF(1000), FT(10), FT(16), FT(z), FT(x), FT(y))
+    b = gs.stress_rectangle_numeric(PSF(1000), FT(10), FT(16), FT(z), FT(x), FT(y))
     assert a.m == pytest.approx(b.m, rel=1e-6)
 
 
@@ -376,13 +376,14 @@ def test_apparent_pressure_envelopes():
 
 
 def test_support_loads_hinge_and_tributary_balance():
-    pts = [(0, 0), (4, 800), (26, 800), (30, 0)]
+    pts = [(FT(0), PSF(0)), (FT(4), PSF(800)), (FT(26), PSF(800)), (FT(30), PSF(0))]
     for m in ("hinge", "tributary"):
         r = rt.support_loads(pts, [FT(6), FT(14), FT(22)], FT(30), method=m)
         tot = sum(mag(v, "kip/ft") for v in r["loads"]) + mag(r["R_base"], "kip/ft")
         assert tot == pytest.approx(mag(r["P_total"], "kip/ft"), rel=1e-6)
     # single uniform span between two supports (no overhang loads): both methods give pL/2 each
-    r1 = rt.support_loads([(0, 0), (1e-9, 0), (5, 0), (5 + 1e-9, 1000), (15, 1000), (20, 1000)],
+    r1 = rt.support_loads([(FT(z), PSF(p)) for z, p in
+                           [(0, 0), (1e-9, 0), (5, 0), (5 + 1e-9, 1000), (15, 1000), (20, 1000)]],
                           [FT(5), FT(15)], FT(20), method="hinge")
     assert mag(r1["loads"][0], "kip/ft") == pytest.approx(5.0, rel=1e-4)
 
@@ -395,8 +396,8 @@ def _das_91_sides():
     w = 62.4
     ba = rt.rankine_side_fn(lay, water_depth=FT(L1), side="active")
     bp = rt.rankine_side_fn(lay, water_depth=FT(L1), side="passive")
-    fp = rt.rankine_side_fn(lay, water_depth=FT(0), side="passive", z_offset=H)
-    fa = rt.rankine_side_fn(lay, water_depth=FT(0), side="active", z_offset=H)
+    fp = rt.rankine_side_fn(lay, water_depth=FT(0), side="passive", z_offset=FT(H))
+    fa = rt.rankine_side_fn(lay, water_depth=FT(0), side="active", z_offset=FT(H))
     # equal water levels both sides (Das): drop the balanced hydrostatic part
     sub_b = lambda f: (lambda z: f(z) - w * max(0.0, z - L1))
     sub_f = lambda f: (lambda z: f(z) - w * max(0.0, z - H))
@@ -425,7 +426,7 @@ def test_anchored_free_earth_closed_form_vs_numeric_root():
     l1f, Hf = mag(L1, "ft"), mag(L1 + L2, "ft")
     lay = [{"thickness": None, "gamma": g, "gamma_sat": gs_, "phi": 30}]
     pb = rt.rankine_side_fn(lay, water_depth=FT(l1f), side="active")
-    pf = rt.rankine_side_fn(lay, water_depth=FT(0), side="passive", z_offset=Hf)
+    pf = rt.rankine_side_fn(lay, water_depth=FT(0), side="passive", z_offset=FT(Hf))
     n = rt.anchored_free_earth(lambda z: pb(z) - 62.4 * max(0, z - l1f),
                                lambda z: pf(z) - 62.4 * max(0, z - Hf), FT(Hf), l1, breaks=[FT(l1f)])
     assert mag(n["D"], "ft") == pytest.approx(mag(d["D"], "ft"), rel=1e-6)
@@ -463,10 +464,10 @@ def test_hydraulic_uplift_and_required_drawdown():
 def test_dewatering_thiem_single_vs_superposition():
     k, R, rw = Q_(1e-4, "m/s"), FT(300), FT(0.5)
     Qc = rt.well_flow_confined(k, FT(20), FT(10), R, rw)
-    s = rt.drawdown_multiwell(k, [(0, 0, Qc)], (rw.m, 0), R, b=FT(20))
+    s = rt.drawdown_multiwell(k, [(0, 0, Qc)], (rw, FT(0)), R, b=FT(20))
     assert mag(s, "ft") == pytest.approx(10, rel=1e-9)
     Qu = rt.well_flow_unconfined(k, FT(40), FT(30), R, rw)
-    s = rt.drawdown_multiwell(k, [(0, 0, Qu)], (rw.m, 0), R, H=FT(40))
+    s = rt.drawdown_multiwell(k, [(0, 0, Qu)], (rw, FT(0)), R, H=FT(40))
     assert mag(s, "ft") == pytest.approx(10, rel=1e-9)
     assert mag(rt.sichardt_radius(Q_(5, "m"), Q_(1e-4, "m/s")), "m") == pytest.approx(150)
     assert mag(rt.drawdown_stress_increase(FT(20), FT(8), FT(14)), "psf") == pytest.approx(62.4 * 6)

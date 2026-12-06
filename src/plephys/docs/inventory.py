@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ids as _ids
-from .extract import DocText, extract
+from .extract import OCR_MARK, DocText, extract
 from .revision import NONE, Rev, find_dates, parse_revision
 
 # status vocabulary, most severe first
@@ -56,8 +56,10 @@ class DocRecord:
     doc_id: str | None = None
     id_kind: str = ""
     alt_ids: list[str] = field(default_factory=list)
+    parent_ids: list[str] = field(default_factory=list)   # 'Annual Supplement to NIST Handbook 135' -> HB 135
     title: str = ""
     revision: Rev = NONE
+    name_revision: Rev = NONE      # revision read from the file name (may disagree with the content)
     date: _dt.date | None = None
     edition_date: _dt.date | None = None
     issuer: str = ""
@@ -81,6 +83,8 @@ class DocRecord:
 
     def label(self) -> str:
         r = f" {self.revision.label}" if self.revision.scheme != "none" else ""
+        if not self.doc_id and r and _ids.REV_IN_NAME.search(Path(self.name).stem):
+            r = ""   # 'Schedule_RevD.xlsx' already says its revision
         return f"{self.doc_id or self.name}{r}"
 
     def row(self) -> dict:
@@ -195,7 +199,7 @@ def _head_lines(dt: DocText, n: int = 6) -> list[str]:
                 paras.append(" ".join(ls))
         lines = paras
     else:
-        lines = [ln.strip() for ln in dt.first_page.splitlines() if ln.strip()]
+        lines = [ln.strip() for ln in dt.first_page.splitlines() if ln.strip() and ln.strip() != OCR_MARK]
     if dt.kind == "eml":
         lines = [ln for ln in lines if ln.lower().startswith("subject:")] + \
                 [ln for ln in dt.text.split("\n\n", 1)[-1].splitlines() if ln.strip()][:n]
@@ -327,7 +331,8 @@ def _revision_history(dt: DocText) -> tuple[Rev, str]:
                 ci = next(i for i, c in enumerate(h) if re.fullmatch(r"rev(?:ision)?\.?(?: no\.?)?|issue", c))
                 for row in tb[hi + 1:]:
                     if ci < len(row) and row[ci]:
-                        r = parse_revision(f"Rev {row[ci]}")
+                        cell = re.sub(r"(?i)^\s*rev(?:ision)?\.?\s*", "", row[ci])   # 'Rev.4' in a Rev column
+                        r = parse_revision(f"Rev {cell}")
                         if r.scheme != "none" and (best.scheme == "none" or
                                                    (best.scheme == r.scheme and r.key > best.key)):
                             best, snip = r, " | ".join(row)[:120]
@@ -347,8 +352,13 @@ def identify(path, root=None, dt: DocText | None = None) -> DocRecord:
     rec = DocRecord(str(p), rel, dt.kind, doctext=dt)
     if dt.error:
         rec.flags.append(f"extract error: {dt.error[:80]}")
-    if dt.scanned_pages:
-        rec.flags.append(f"scanned/no-text pages: {dt.scanned_pages[:20]} (read by vision/OCR)")
+    if dt.ocr_pages:
+        conf = dt.ocr.get("mean_confidence")
+        rec.flags.append(f"OCR text (lower confidence) on scanned pages {dt.ocr_pages[:20]} "
+                         f"[{dt.ocr.get('engine')}, mean conf {conf}]")
+    unread = [p for p in dt.scanned_pages if p not in dt.ocr_pages]
+    if unread:
+        rec.flags.append(f"scanned/no-text pages: {unread[:20]} (read by vision/OCR)")
     if dt.watermarks:
         rec.flags.append("watermark: " + ",".join(dt.watermarks))
     stem = p.stem
@@ -359,12 +369,25 @@ def identify(path, root=None, dt: DocText | None = None) -> DocRecord:
     std_name = _ids.find_standard_refs(spaced)
     std_name = [r for r in std_name if r.start <= 3]
     proj_name = []
-    for tok in _ids.name_tokens(stem):
+    name_parents = []
+
+    def _id_tok(tok):
+        return bool((re.fullmatch(r"[A-Z][A-Z0-9]{0,7}(?:-[A-Z0-9]{1,8}){1,5}", tok) and
+                     _ids._plausible_project_id(tok)) or re.fullmatch(r"[A-Z]{1,4}\d{5,}", tok))
+    toks = _ids.name_tokens(stem)
+    for k, tok in enumerate(toks):
         if re.fullmatch(r"(?i)rev\w{0,3}|superseded|cancell?ed", tok):
             break
-        if (re.fullmatch(r"[A-Z][A-Z0-9]{0,7}(?:-[A-Z0-9]{1,8}){1,5}", tok) and _ids._plausible_project_id(tok)) \
-                or re.fullmatch(r"[A-Z]{1,4}\d{5,}", tok):
-            proj_name.append(tok)
+        if _id_tok(tok):
+            # '74213_BP-2_S-101': a run of numbers names project > package > sheet; the document is
+            # the LAST of the run, the earlier ones are its containers
+            run = [tok]
+            for nxt in toks[k + 1:]:
+                if not _id_tok(nxt):
+                    break
+                run.append(nxt)
+            proj_name.append(run[-1])
+            name_parents = run[:-1]
             break
     csi_name = _ids.find_csi_refs(spaced)
     csi_name = [r for r in csi_name if r.start <= 6]
@@ -379,6 +402,7 @@ def identify(path, root=None, dt: DocText | None = None) -> DocRecord:
     elif proj_name:
         rec.doc_id, rec.id_kind = proj_name[0], "project"
         rec.evidence["doc_id"] = f"file name: {p.name}"
+        rec.parent_ids.extend(name_parents)
     elif csi_name:
         rec.doc_id, rec.id_kind = "Section " + csi_name[0].id, "csi"
         rec.evidence["doc_id"] = f"file name: {p.name}"
@@ -386,7 +410,12 @@ def identify(path, root=None, dt: DocText | None = None) -> DocRecord:
     first2 = "\n".join(_head_lines(dt, 2)) if dt.kind not in ("xlsx", "xls", "csv", "eml", "text") or \
         p.suffix.lower() in (".md", ".txt") else ""
     head_refs = _ids.find_refs(first2)
-    for r in head_refs[:3]:
+    for r in head_refs[:4]:
+        if _ids.is_parent_ref(first2, r.start):
+            # 'Annual Supplement to NIST Handbook 135': a companion of that document, not the document
+            if r.id not in rec.parent_ids and _ids.norm_id(r.id) != rec.key:
+                rec.parent_ids.append(r.id)
+            continue
         if rec.doc_id is None:
             rec.doc_id, rec.id_kind = r.id, r.kind
             rec.evidence["doc_id"] = "heading: " + first2[max(0, r.start - 30):r.end + 50].replace("\n", " ")
@@ -466,6 +495,7 @@ def identify(path, root=None, dt: DocText | None = None) -> DocRecord:
     elif r_name.scheme != "none":
         rec.revision = r_name
         rec.evidence["revision"] = f"file name: {p.name}"
+    rec.name_revision = r_name
     if r_name.scheme != "none" and rec.revision.scheme != "none" and \
             (r_name.scheme, r_name.key) != (rec.revision.scheme, rec.revision.key) and \
             "file name" not in rec.evidence.get("revision", ""):

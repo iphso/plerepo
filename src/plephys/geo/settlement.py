@@ -3,6 +3,11 @@ immediate settlement, 1-D primary consolidation (NC, OC, and crossing the precon
 Terzaghi time rate, laboratory parameter reduction (Casagrande sigma'_p, Cc/Cr, Taylor and
 Casagrande c_v) and back-fitting of field settlement records (Asaoka, hyperbolic, Terzaghi curve).
 
+Units: dimensional inputs (lengths, stresses, forces, moduli, times, c_v) must be pint quantities
+or strings with units; bare numbers raise UnitsError (a bare 0 is accepted). Plain floats: Cc,
+Cr, e0, nu, U, Tv, influence factors, void ratios and dial readings (only their shape is used).
+Profile CALLABLES (Es_layers, dsigma_fn) follow their documented float/quantity conventions.
+
 Sign convention: settlement and compressive stress are positive. Depth z is measured downward from
 the loaded (bearing) surface unless stated otherwise.
 
@@ -22,7 +27,7 @@ from typing import Callable, Sequence
 
 import numpy as np
 
-from ..units import Q_, q
+from ..units import Q_, q, require, strict
 from ._common import ft, psf, uw
 
 # --------------------------------------------------------------------------------------------
@@ -30,6 +35,7 @@ from ._common import ft, psf, uw
 # --------------------------------------------------------------------------------------------
 
 
+@strict(H="ft", sigma0="psf", dsigma="psf", sigma_p="psf")
 def consolidation(H, Cc, Cr, e0, sigma0, dsigma, sigma_p=None):
     """Primary consolidation settlement of a clay layer of thickness H (Das PGE Ch. 11,
     Eqs. 11.29-11.31). sigma0 = initial effective stress at mid-layer, dsigma = stress increase at
@@ -55,6 +61,7 @@ def consolidation(H, Cc, Cr, e0, sigma0, dsigma, sigma_p=None):
             "OCR": float((sp / s0).to("").magnitude)}
 
 
+@strict(P="lbf", B="ft", L="ft", z="ft")
 def stress_2to1(P, B, L, z):
     """Average vertical stress increase at depth z below a B x L footing carrying P (2:1 method)."""
     return (q(P) / ((q(B) + q(z)) * (q(L) + q(z)))).to("psf")
@@ -69,10 +76,12 @@ def time_factor(U):
     return math.pi / 4 * (Up / 100) ** 2 if Up <= 60 else 1.781 - 0.933 * math.log10(100 - Up)
 
 
+@strict(cv="ft**2/day", H_dr="ft")
 def consolidation_time(U, cv, H_dr):
     return (time_factor(U) * q(H_dr) ** 2 / q(cv)).to("day")
 
 
+@strict(q_net="psf", B="ft", E="psf")
 def elastic_settlement(q_net, B, E, nu, I=1.0):
     """Immediate settlement Se = q B (1 - nu^2) I / E (I = influence/shape factor)."""
     return (q(q_net) * q(B) * (1 - float(nu) ** 2) * float(I) / q(E)).to("inch")
@@ -83,6 +92,7 @@ def elastic_settlement(q_net, B, E, nu, I=1.0):
 # --------------------------------------------------------------------------------------------
 
 
+@strict(B="ft", L="ft", z="ft")
 def newmark_corner_factor(B, L, z) -> float:
     """Boussinesq influence factor I at depth z under the CORNER of a uniformly loaded flexible
     B x L rectangle (Newmark 1935; Das PFE Eq. 5.19). dsigma = q * I.
@@ -98,6 +108,7 @@ def newmark_corner_factor(B, L, z) -> float:
     return (a / (V + m * m * n * n) * (V + 1) / V + math.atan2(a, V - m * m * n * n)) / (4 * math.pi)
 
 
+@strict(B="ft", L="ft", z="ft")
 def westergaard_corner_factor(B, L, z, nu=0.0) -> float:
     """Westergaard (1938) influence factor under the corner of a B x L rectangle (Das PFE Eq. 5.24
     for nu = 0): I = 1/(2 pi) * acot( sqrt(eta^2 (1/m^2 + 1/n^2) + eta^4/(m^2 n^2)) ),
@@ -114,6 +125,7 @@ def westergaard_corner_factor(B, L, z, nu=0.0) -> float:
     return (math.pi / 2 - math.atan(x)) / (2 * math.pi)
 
 
+@strict(Qload="lbf", r="ft", z="ft")
 def boussinesq_point(Qload, r, z):
     """Vertical stress under a point load: dsigma = 3 Q z^3 / (2 pi R^5), R = sqrt(r^2+z^2)."""
     Qv, rr, zz = float(q(Qload).to("lbf").magnitude), ft(r), ft(z)
@@ -121,6 +133,7 @@ def boussinesq_point(Qload, r, z):
     return Q_(3 * Qv * zz**3 / (2 * math.pi * R**5), "psf")
 
 
+@strict(Qload="lbf", r="ft", z="ft")
 def westergaard_point(Qload, r, z, nu=0.0):
     """Westergaard point-load solution: dsigma = Q eta / (2 pi z^2) * [eta^2 + (r/z)^2]^(-3/2)."""
     Qv, rr, zz = float(q(Qload).to("lbf").magnitude), ft(r), ft(z)
@@ -145,15 +158,16 @@ def _rect_point_factor(fn, B, L, z, x, y):
     return tot
 
 
+@strict(q0="psf", B="ft", L="ft", z="ft", x="ft", y="ft")
 def stress_rectangle(q0, B, L, z, x=0.0, y=0.0, method="boussinesq", nu=0.0):
-    """Vertical stress increase at depth z below point (x, y) [ft, measured from the centre of a
+    """Vertical stress increase at depth z below point (x, y) [lengths, from the centre of a
     flexible B x L rectangle carrying uniform q0]. method: 'boussinesq' (Newmark corner
     superposition), 'westergaard', or '2:1' (average over the spread area; centre only)."""
     qq = psf(q0)
     if method == "2:1":
         b, l, zz = ft(B), ft(L), ft(z)
         return Q_(qq * b * l / ((b + zz) * (l + zz)), "psf")
-    x, y = (ft(v) if hasattr(v, "units") else float(v) for v in (x, y))
+    x, y = ft(x), ft(y)
     if method == "boussinesq":
         I = _rect_point_factor(newmark_corner_factor, B, L, z, x, y)
     elif method == "westergaard":
@@ -163,28 +177,32 @@ def stress_rectangle(q0, B, L, z, x=0.0, y=0.0, method="boussinesq", nu=0.0):
     return Q_(qq * I, "psf")
 
 
+@strict(q0="psf", B="ft", L="ft", z="ft", x="ft", y="ft")
 def stress_rectangle_numeric(q0, B, L, z, x=0.0, y=0.0):
     """Independent check: integrate the Boussinesq point solution over the rectangle (scipy)."""
     from scipy.integrate import dblquad
 
     qq, b, l, zz = psf(q0), ft(B), ft(L), ft(z)
+    x, y = ft(x), ft(y)
     f = lambda yy, xx: 3 * zz**3 / (2 * math.pi * ((x - xx) ** 2 + (y - yy) ** 2 + zz**2) ** 2.5)
     val, _ = dblquad(f, -b / 2, b / 2, lambda _: -l / 2, lambda _: l / 2, epsabs=1e-10, epsrel=1e-9)
     return Q_(qq * val, "psf")
 
 
+@strict(q0="psf", radius="ft", z="ft")
 def stress_circle_center(q0, radius, z):
     """Below the centre of a uniformly loaded flexible circle: q [1 - (1 + (a/z)^2)^(-3/2)]."""
     a, zz = ft(radius), ft(z)
     return Q_(psf(q0) * (1 - (1 + (a / zz) ** 2) ** -1.5), "psf")
 
 
+@strict(q0="psf", B="ft", z="ft", x="ft")
 def stress_strip(q0, B, z, x=0.0):
     """Infinite strip of width B, uniform q (Boussinesq/Michell; Das PFE Eq. 5.13 form):
     dsigma = q/pi [ (ta - tb) + (sin 2ta - sin 2tb)/2 ], ta = atan((x + B/2)/z),
     tb = atan((x - B/2)/z); x from the strip centreline."""
     b, zz = ft(B), ft(z)
-    xx = ft(x) if hasattr(x, "units") else float(x)
+    xx = ft(x)
     ta, tb = math.atan2(xx + b / 2, zz), math.atan2(xx - b / 2, zz)
     return Q_(psf(q0) / math.pi * ((ta - tb) + (math.sin(2 * ta) - math.sin(2 * tb)) / 2), "psf")
 
@@ -206,26 +224,31 @@ def _profile_value(profile, z):
     raise ValueError(f"depth {z:.2f} ft outside the supplied profile")
 
 
-def _layers_ft(layers, unit):
-    """Normalise [(top, bottom, value-quantity)] into ft and `unit` magnitudes."""
-    if callable(layers) or isinstance(layers, (int, float)):
+def _layers_ft(layers, unit, name="Es_layers"):
+    """Normalise [(top, bottom, value)] (all with units) or a single value quantity into ft and
+    `unit` magnitudes. A callable is a float kernel (z_ft -> value in `unit`) and passes as is."""
+    if callable(layers):
         return layers
-    if hasattr(layers, "units"):
-        return float(layers.to(unit).magnitude)
+    if not isinstance(layers, (list, tuple)):
+        return float(require(layers, unit, name, allow_none=False).to(unit).magnitude)
     out = []
-    for top, bot, v in layers:
-        out.append((ft(top), ft(bot), float(q(v).to(unit).magnitude)))
+    for i, (top, bot, v) in enumerate(layers):
+        top, bot = (require(x, "ft", f"{name}[{i}] depth", allow_none=False) for x in (top, bot))
+        out.append((ft(top), ft(bot), float(require(v, unit, f"{name}[{i}] value",
+                                                    allow_none=False).to(unit).magnitude)))
     return out
 
 
+@strict(q_net="psf", B="ft", L="ft", depth="ft", min_depth="ft", dz="ft", x="ft", y="ft")
 def layered_elastic_settlement(q_net, B, L, Es_layers, depth=None, min_depth=None, dz="0.25 ft",
                                stress="2:1", x=0.0, y=0.0, nu=0.0):
     """Layered elastic compression s = sum(dsigma_i * H_i / Es_i) (GEC 13 Eq. 5-14 applied layer by
     layer), with dsigma at each sublayer mid-height from the chosen stress distribution
     ('2:1' average, 'boussinesq' or 'westergaard' at point (x, y) from the footing centre).
 
-    Es_layers: list of (z_top, z_bot, Es) with depths below the bearing surface, a single Es, or
-    a callable z_ft -> Es_psf. depth: integration depth (default 4B), raised to min_depth if given.
+    Es_layers: list of (z_top, z_bot, Es) quantities with depths below the bearing surface, a
+    single Es quantity, or a float callable z_ft -> Es_psf. depth: integration depth (default
+    4B), raised to min_depth if given.
     Returns total settlement plus the per-layer table so the integration can be cited.
     """
     qq, b, l = psf(q_net), ft(B), ft(L)
@@ -280,6 +303,7 @@ def schmertmann_iz(z_over_B, L_over_B=1.0, Izp=0.5, version="1978"):
     return Ip * (zm - z) / (zm - zp)
 
 
+@strict(q_net="psf", B="ft", L="ft", sigma_v0_base="psf", sigma_v_at_peak="psf", t="day")
 def schmertmann(q_net, B, L, Es_layers, sigma_v0_base, sigma_v_at_peak=None, t="0.1 yr",
                 version="1978", dz=None, creep=True):
     """Schmertmann strain-influence settlement (1978; Das PFE Sec. 5.11, Eq. 5.69):
@@ -367,12 +391,14 @@ def tv_from_u(U: float) -> float:
     return brentq(lambda t: u_from_tv(t) - U, 1e-12, 50)
 
 
+@strict(t="day", cv="ft**2/day", H_dr="ft")
 def degree_of_consolidation(t, cv, H_dr) -> float:
     """U(t) for instantaneous loading; H_dr = drainage path (half thickness if double drained)."""
     Tv = float((q(cv) * q(t) / q(H_dr) ** 2).to("").magnitude)
     return u_from_tv(Tv)
 
 
+@strict(t="day", cv="ft**2/day", H_dr="ft", t_c="day")
 def u_ramp(t, cv, H_dr, t_c) -> float:
     """Average U for a load applied linearly from 0 to t_c (Olson 1977 exact solution):
     t <= t_c: U = (Tv/Tc) [1 - (2/Tv) sum (1 - exp(-M^2 Tv))/M^4] ;
@@ -400,6 +426,7 @@ def u_ramp(t, cv, H_dr, t_c) -> float:
 # --------------------------------------------------------------------------------------------
 
 
+@strict(sigmas="psf")
 def compression_index(sigmas, es):
     """Least-squares slope -de/dlog10(sigma') through the given points (virgin branch -> Cc;
     rebound branch -> Cr / Cs). Returns (index, intercept e at sigma'=1 unit)."""
@@ -410,6 +437,7 @@ def compression_index(sigmas, es):
     return -float(k), float(c)
 
 
+@strict(sigmas="psf")
 def casagrande_sigma_p(sigmas, es, n_virgin=3, n_fine=2000):
     """Preconsolidation stress by Casagrande's construction (ASTM D2435 App.; Das PGE 11.6) on the
     LOADING branch: fit a monotone cubic (PCHIP) to e vs log10 sigma', locate the point of maximum
@@ -447,6 +475,7 @@ def casagrande_sigma_p(sigmas, es, n_virgin=3, n_fine=2000):
             "sigma_max_curvature": Q_(10**xm, "psf"), "Cc": Cc, "Cr_loading_branch": Cr_fit}
 
 
+@strict(t="day", H_dr="ft")
 def taylor_cv(t, d, H_dr, n_initial=None):
     """Coefficient of consolidation by Taylor's sqrt(t) method (ASTM D2435 Method A):
     fit the initial straight line of d vs sqrt(t) (points 1..n_initial after t=0), draw a line
@@ -479,6 +508,7 @@ def taylor_cv(t, d, H_dr, n_initial=None):
     return {"cv": cv, "t90": t90, "d0": d0, "d90": d0 + k / 1.15 * r90, "slope": k}
 
 
+@strict(t="day", H_dr="ft")
 def casagrande_log_t_cv(t, d, H_dr, n_tail=3):
     """c_v by Casagrande's log(t) method: d0 from the parabolic rule (d(t1) - [d(4 t1) - d(t1)])
     using the first nonzero reading pair t1/4t1 (or nearest), d100 at the intersection of the
@@ -513,6 +543,7 @@ def casagrande_log_t_cv(t, d, H_dr, n_tail=3):
 # --------------------------------------------------------------------------------------------
 
 
+@strict(times="day", settlements="inch", H_dr="ft")
 def asaoka(times, settlements, H_dr=None, start=0):
     """Asaoka (1978) observational method. Readings must be at a CONSTANT interval dt after the
     end of loading. Regress s_i = b0 + b1 s_(i-1); final settlement s_ult = b0/(1 - b1) when
@@ -546,11 +577,13 @@ def asaoka(times, settlements, H_dr=None, start=0):
     return out
 
 
+@strict(times="day", settlements="inch", t0="day")
 def hyperbolic_fit(times, settlements, t0=0.0):
     """Hyperbolic method (Tan 1971; Sridharan et al. 1987): (t - t0)/s = a + b (t - t0) for the
     settlement s accrued since t0; s_ult = 1/b. A negative or tiny b (accelerating record) is
     flagged as non-converging."""
-    tt = np.array([float(q(v).to("day").magnitude) for v in times]) - float(t0)
+    t0d = float(t0.to("day").magnitude) if hasattr(t0, "units") else 0.0  # default 0
+    tt = np.array([float(q(v).to("day").magnitude) for v in times]) - t0d
     ss = np.array([float(q(v).to("inch").magnitude) for v in settlements])
     m = (tt > 0) & (ss != 0)
     b, a = np.polyfit(tt[m], tt[m] / ss[m], 1)
@@ -559,6 +592,7 @@ def hyperbolic_fit(times, settlements, t0=0.0):
     return out
 
 
+@strict(times="day", settlements="inch", H_dr="ft", t_c="day", cv0="ft**2/day", s0="inch")
 def fit_consolidation_curve(times, settlements, H_dr, t_c=None, cv0="1 ft**2/day", s0=None):
     """Least-squares fit of s(t) = s_ult * U(t) (Terzaghi; linear ramp loading to t_c if given) to
     a settlement record -> (s_ult, c_v). Use to back-figure c_v and the final settlement from
@@ -587,6 +621,7 @@ def fit_consolidation_curve(times, settlements, H_dr, t_c=None, cv0="1 ft**2/day
             "U_now": float(model(res.x, tt[-1:])[0] / su)}
 
 
+@strict(s1="inch", s2="inch", spacing="ft")
 def angular_distortion(s1, s2, spacing):
     """beta = |s1 - s2| / L (dimensionless) and 1/beta for comparison with limits like 1/500."""
     b = abs(float(((q(s1) - q(s2)) / q(spacing)).to("").magnitude))

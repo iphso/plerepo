@@ -6,7 +6,12 @@ use, CN by soil group) vary by jurisdiction and edition: they are PASSED IN by t
 task's documents. Embedded only: the NRCS dimensionless unit hydrograph (NEH 630 ch. 16 Table
 16-1, a stable published table) and the TR-55 velocity / sheet-flow constants.
 
-Units: U.S. customary outputs (cfs, in, hr, ac). Pint quantities accepted everywhere.
+Units: U.S. customary outputs (cfs, in, hr, ac). Dimensional inputs (lengths, depths, areas,
+durations, intensities, discharges) MUST be pint quantities or strings with units ("2 ac",
+"15 min"); bare numbers are refused (UnitsError) because their unit system is ambiguous.
+Plain floats: runoff C, CN, Manning n, slopes (ft/ft, or *_percent), return periods (years),
+fractions, PRF. Exception: area weights in composite_C / composite_CN may all be bare numbers in
+one common unit (only their ratios matter).
 
 References
 - Rational method: ASCE MOP 77 / WEF FD-20 (1992) ch. 5; FHWA HEC-22 sec. 3.2 (Q = C_f C i A;
@@ -29,7 +34,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import brentq
 
-from ..units import Q_, mag, q
+from ..units import Q_, mag, require, require_mag, strict
 
 ACRE_IN_PER_HR_CFS = 43560 / 12 / 3600  # 1 ac-in/hr = 1.00833 cfs
 
@@ -41,9 +46,17 @@ def _v(x, unit):
     return mag(x, unit)
 
 
-def _vp(x, unit):
-    """Permissive: bare numbers are taken to be in `unit` (tables, area weights)."""
-    return mag(x, unit) if hasattr(x, "units") else float(x)
+def _weights(xs, unit, name):
+    """Area weights: all quantities (any area unit) or all bare numbers in one common unit (only
+    the ratios matter, so that is unambiguous). Mixing the two raises."""
+    xs = list(xs)
+    has = [hasattr(x, "units") or isinstance(x, str) for x in xs]
+    if any(has) and not all(has):
+        raise ValueError(f"{name}: give every area with units or every area as a bare number "
+                         "in one common unit; not a mix")
+    if all(has) and xs:
+        return [mag(x, unit) for x in require(xs, unit, name)]
+    return [float(x) for x in xs]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -52,7 +65,7 @@ def _vp(x, unit):
 
 def composite_C(areas, Cs) -> float:  # noqa: N802
     """Area-weighted runoff coefficient sum(C_i A_i)/sum(A_i)."""
-    a = [_vp(x, "acre") for x in areas]
+    a = _weights(areas, "acre", "areas")
     if len(a) != len(Cs) or sum(a) <= 0:
         raise ValueError("areas and Cs must have equal length and positive total area")
     return sum(ai * float(c) for ai, c in zip(a, Cs)) / sum(a)
@@ -70,6 +83,7 @@ def rational_frequency_factor(return_period_yr: float) -> float:
     raise ValueError("C_f tabulated only up to 100-yr")
 
 
+@strict(i="inch/hour", A="acre")
 def rational_peak(C, i, A, Cf=1.0, exact_units=False) -> dict:
     """Rational peak Q = C_f C i A. Conventional U.S. practice takes 1 ac-in/hr = 1 cfs
     (exact factor 1.008); set exact_units=True for the true conversion. C_f C is capped at 1.0.
@@ -82,6 +96,7 @@ def rational_peak(C, i, A, Cf=1.0, exact_units=False) -> dict:
             "Q_exact_units": Q_(CC * ii * aa * ACRE_IN_PER_HR_CFS, "cfs")}
 
 
+@strict(Q_peak="cfs", Tc="minute", storm_duration="minute", dt="minute")
 def modified_rational_hydrograph(Q_peak, Tc, storm_duration=None, dt=None) -> dict:
     """Modified rational (trapezoidal) hydrograph: rise over Tc, plateau to storm duration d,
     fall over Tc (d = Tc gives the triangular rational hydrograph, base 2 Tc). Volume = Q (d)."""
@@ -99,6 +114,7 @@ def modified_rational_hydrograph(Q_peak, Tc, storm_duration=None, dt=None) -> di
 # Time of concentration
 # ---------------------------------------------------------------------------------------------
 
+@strict(L="ft")
 def tc_kirpich(L, S) -> "Q_":
     """Kirpich (1940): t_c = 0.0078 L^0.77 S^-0.385 minutes, L = flow length (ft), S = average
     slope (ft/ft). Developed for small rural Tennessee basins (1-112 ac, 3-10 % slope);
@@ -109,11 +125,13 @@ def tc_kirpich(L, S) -> "Q_":
     return Q_(0.0078 * Lf**0.77 * s**-0.385, "minute")
 
 
+@strict(L="ft")
 def tc_faa(C, L, S_percent) -> "Q_":
     """FAA overland flow: t_c = 1.8 (1.1 - C) L^0.5 / S^(1/3) minutes, L ft, S in PERCENT."""
     return Q_(1.8 * (1.1 - float(C)) * _v(L, "ft") ** 0.5 / float(S_percent) ** (1 / 3), "minute")
 
 
+@strict(L="ft", i="inch/hour")
 def tc_kinematic_wave(L, n, S, i) -> "Q_":
     """Kinematic-wave overland flow (Ragan & Duru 1972): t_c = 0.94 L^0.6 n^0.6 / (i^0.4 S^0.3)
     minutes, L ft, i in/hr, S ft/ft. i depends on t_c: iterate with tc_kinematic_wave_iterate."""
@@ -121,6 +139,7 @@ def tc_kinematic_wave(L, n, S, i) -> "Q_":
               "minute")
 
 
+@strict(L="ft")
 def tc_kinematic_wave_iterate(L, n, S, idf: "IDF", return_period, tol_min=1e-6) -> dict:
     """Solve t_c = KW(i(t_c)) with i from the IDF table (fixed point via brentq)."""
     def f(t):
@@ -135,6 +154,7 @@ def tc_kinematic_wave_iterate(L, n, S, idf: "IDF", return_period, tol_min=1e-6) 
     return {"Tc": Q_(t, "minute"), "i": idf.intensity(Q_(t, "minute"), return_period)}
 
 
+@strict(L="ft", P2="inch")
 def tt_sheet_flow(n, L, P2, s) -> "Q_":
     """TR-55 eq. 3-3 sheet flow: T_t = 0.007 (n L)^0.8 / (P2^0.5 s^0.4) hours; n = sheet-flow
     Manning n (TR-55 Table 3-1), L ft (<= 100 ft per TR-55 2nd ed.; up to 300 ft in some manuals),
@@ -145,6 +165,7 @@ def tt_sheet_flow(n, L, P2, s) -> "Q_":
     return Q_(0.007 * (float(n) * Lf) ** 0.8 / (_v(P2, "inch") ** 0.5 * float(s) ** 0.4), "hour")
 
 
+@strict(L="ft")
 def tt_shallow_concentrated(L, s, surface="unpaved") -> dict:
     """TR-55 Fig. 3-1 / App. F: V = 16.1345 s^0.5 (unpaved), 20.3282 s^0.5 (paved) ft/s;
     T_t = L / (3600 V) hr."""
@@ -153,6 +174,7 @@ def tt_shallow_concentrated(L, s, surface="unpaved") -> dict:
     return {"V": Q_(V, "ft/s"), "Tt": Q_(_v(L, "ft") / V / 3600, "hour")}
 
 
+@strict(L="ft", A="ft**2", P="ft")
 def tt_channel(L, A, P, s, n) -> dict:
     """TR-55 eq. 3-4 open-channel travel time: V = 1.49 r^(2/3) s^(1/2) / n (bankfull r = A/P)."""
     r = _v(A, "ft**2") / _v(P, "ft")
@@ -178,6 +200,7 @@ def tc_tr55(segments: list[dict]) -> dict:
     return {"Tc": Q_(total, "hour"), "segments": out}
 
 
+@strict(l="ft")
 def nrcs_lag(l, CN, Y_percent) -> dict:  # noqa: E741
     """NEH 630 ch. 15 eq. 15-4: L = l^0.8 (S+1)^0.7 / (1900 Y^0.5) hours, l = hydraulic length
     (ft), S = 1000/CN - 10, Y = average watershed slope (percent). T_c = L / 0.6.
@@ -198,8 +221,9 @@ def nrcs_lag(l, CN, Y_percent) -> dict:  # noqa: E741
 class IDF:
     """Precipitation frequency table (NOAA Atlas 14 PDS style, or a county depth-duration table).
 
-    durations: list of quantities (bare numbers = minutes); depths: {return_period: [depth per
-    duration]} as quantities or bare numbers in inches. Pass intensities instead with ``kind='intensity'`` (in/hr).
+    durations: list of time quantities; depths: {return_period_years: [depth per duration]} as
+    length quantities (e.g. Q_([0.5, 0.7], "inch") or ["0.5 in", ...]); bare numbers are refused.
+    Pass intensities instead with ``kind='intensity'`` (e.g. in/hr).
     Interpolation:
       * 'loglog' (default): log depth vs log duration - the standard practice for DDF tables
         (NOAA Atlas 14 vol. 1-11 sec. 4.8; HEC-HMS frequency storm),
@@ -212,7 +236,8 @@ class IDF:
     method: str = "loglog"
 
     def __post_init__(self):
-        self._d = np.array([_vp(d, "minute") for d in self.durations], float)
+        self._d = np.array([mag(d, "minute") for d in _seq(self.durations, "minute", "durations")],
+                           float)
         if np.any(np.diff(self._d) <= 0):
             raise ValueError("durations must increase")
         self._P = {}
@@ -220,9 +245,10 @@ class IDF:
             if len(vals) != len(self._d):
                 raise ValueError(f"T={T}: {len(vals)} values for {len(self._d)} durations")
             if self.kind == "intensity":
-                arr = np.array([_vp(v, "inch/hour") for v in vals]) * self._d / 60
+                arr = np.array([mag(v, "inch/hour") for v in _seq(vals, "inch/hour", f"depths[{T}]")])
+                arr = arr * self._d / 60
             else:
-                arr = np.array([_vp(v, "inch") for v in vals], float)
+                arr = np.array([mag(v, "inch") for v in _seq(vals, "inch", f"depths[{T}]")], float)
             self._P[float(T)] = arr
         self.d_min, self.d_max = float(self._d[0]), float(self._d[-1])
         self._T = sorted(self._P)
@@ -239,7 +265,7 @@ class IDF:
                         / (math.log(d1) - math.log(d0)))
 
     def depth(self, duration, return_period) -> "Q_":
-        d, T = _v(duration, "minute"), float(return_period)
+        d, T = require_mag(duration, "minute", "duration"), float(return_period)
         if T in self._P:
             return Q_(self._depth_T(d, T), "inch")
         if T < self._T[0] or T > self._T[-1]:
@@ -251,10 +277,11 @@ class IDF:
         return Q_(math.exp(math.log(p0) + f * (math.log(p1) - math.log(p0))), "inch")
 
     def intensity(self, duration, return_period) -> "Q_":
-        d = _v(duration, "minute")
+        d = require_mag(duration, "minute", "duration")
         return Q_(self.depth(duration, return_period).m / (d / 60), "inch/hour")
 
 
+@strict(duration="minute", dt="minute")
 def alternating_block_hyetograph(idf: IDF, return_period, duration, dt) -> dict:
     """Alternating-block design storm (Chow, Maidment & Mays 1988 sec. 14.4.1): incremental
     depths from the DDF curve at dt, 2dt, ..., arranged with the largest block at the centre and
@@ -286,10 +313,17 @@ def alternating_block_hyetograph(idf: IDF, return_period, duration, dt) -> dict:
 # NRCS curve number
 # ---------------------------------------------------------------------------------------------
 
+def _seq(xs, unit, name):
+    """A sequence of quantities: a pint array quantity or a list of scalars (each with units)."""
+    if hasattr(xs, "units"):
+        return list(np.atleast_1d(require(xs, unit, name)))
+    return require(list(xs), unit, name)
+
+
 def composite_CN(areas, CNs) -> float:  # noqa: N802
     """Area-weighted CN (TR-55 Worksheet 2). Note: weighting runoff depths per sub-area is more
     exact for widely differing CNs (TR-55 ch. 2 'Limitations')."""
-    a = [_vp(x, "acre") for x in areas]
+    a = _weights(areas, "acre", "areas")
     return sum(ai * float(c) for ai, c in zip(a, CNs)) / sum(a)
 
 
@@ -299,6 +333,7 @@ def cn_connected_impervious(CN_pervious, impervious_fraction, CN_impervious=98.0
     return float(CN_pervious) + p * (float(CN_impervious) - float(CN_pervious))
 
 
+@strict(P="inch")
 def cn_runoff(P, CN, Ia_ratio=0.2) -> dict:
     """NRCS runoff depth (TR-55 eqs. 2-1..2-4): S = 1000/CN - 10 (in), Ia = lambda S,
     Q = (P - Ia)^2 / (P - Ia + S) for P > Ia, else 0. lambda = 0.2 is the TR-55 standard
@@ -318,10 +353,7 @@ def cn_runoff(P, CN, Ia_ratio=0.2) -> dict:
 def cn_incremental_runoff(cum_P, CN, Ia_ratio=0.2) -> "Q_":
     """Incremental excess per time step from a cumulative-rainfall series (TR-20 / HEC-HMS SCS
     loss): Q(P_t) differenced."""
-    if hasattr(cum_P, "units"):
-        Ps = list(np.atleast_1d(cum_P.to("inch").m))
-    else:
-        Ps = [_vp(p, "inch") for p in cum_P]
+    Ps = [mag(p, "inch") for p in _seq(cum_P, "inch", "cum_P")]
     Qc = np.array([cn_runoff(Q_(p, "inch"), CN, Ia_ratio)["Q"].m for p in Ps])
     return Q_(np.diff(np.concatenate([[0.0], Qc])), "inch")
 
@@ -338,6 +370,7 @@ _DUH_Q = [0.000, 0.030, 0.100, 0.190, 0.310, 0.470, 0.660, 0.820, 0.930, 0.990, 
           0.040, 0.029, 0.021, 0.015, 0.011, 0.005, 0.000]
 
 
+@strict(A="mile**2", Tc="hour", dt="hour")
 def nrcs_unit_hydrograph(A, Tc, dt, PRF=484.0, shape="curvilinear", normalize=True) -> dict:
     """NRCS unit hydrograph for 1 inch of runoff (NEH 630 ch. 16):
     lag L = 0.6 Tc, T_p = dt/2 + L, q_p = PRF A Q / T_p (cfs; A mi^2, Q = 1 in, T_p hr);
@@ -367,22 +400,24 @@ def nrcs_unit_hydrograph(A, Tc, dt, PRF=484.0, shape="curvilinear", normalize=Tr
 
 
 def convolve_hydrograph(excess_increments, uh: dict, baseflow=0.0) -> dict:
-    """Discrete convolution Q_n = sum P_m U_{n-m+1} of incremental excess (inches per dt, on the
-    UH's dt) with a 1-inch unit hydrograph (Chow, Maidment & Mays sec. 7.2)."""
-    P = excess_increments.to("inch").m if hasattr(excess_increments, "units") else np.asarray(excess_increments)
+    """Discrete convolution Q_n = sum P_m U_{n-m+1} of incremental excess (depths per dt, on the
+    UH's dt, with units) with a 1-inch unit hydrograph (Chow, Maidment & Mays sec. 7.2).
+    baseflow: a discharge with units (bare 0 allowed)."""
+    P = np.array([mag(p, "inch") for p in _seq(excess_increments, "inch", "excess_increments")])
+    base = require_mag(baseflow, "cfs", "baseflow")
     U = uh["U"].to("cfs").m
     h = float(uh["t"][1].to("hour").m - uh["t"][0].to("hour").m)
-    Qn = np.convolve(P, U) + float(baseflow)
+    Qn = np.convolve(P, U) + base
     t = np.arange(len(Qn)) * h
     ip = int(np.argmax(Qn))
     return {"t": Q_(t, "hour"), "Q": Q_(Qn, "cfs"), "Q_peak": Q_(Qn[ip], "cfs"), "t_peak": Q_(t[ip], "hour"),
-            "volume": Q_(np.trapezoid(Qn - float(baseflow), dx=h * 3600), "ft**3").to("acre*ft")}
+            "volume": Q_(np.trapezoid(Qn - base, dx=h * 3600), "ft**3").to("acre*ft")}
 
 
 def hydrograph_volume(t, Qt) -> "Q_":
     """Trapezoidal integral of a hydrograph."""
-    tt = t.to("s").m if hasattr(t, "units") else np.asarray(t, float)
-    qq = Qt.to("ft**3/s").m if hasattr(Qt, "units") else np.asarray(Qt, float)
+    tt = np.array([mag(x, "s") for x in _seq(t, "s", "t")])
+    qq = np.array([mag(x, "ft**3/s") for x in _seq(Qt, "ft**3/s", "Qt")])
     return Q_(np.trapezoid(qq, tt), "ft**3").to("acre*ft")
 
 
@@ -390,6 +425,7 @@ def hydrograph_volume(t, Qt) -> "Q_":
 # Green-Ampt
 # ---------------------------------------------------------------------------------------------
 
+@strict(t="hour", K="cm/hour", psi="cm")
 def green_ampt_cumulative(t, K, psi, dtheta) -> dict:
     """Cumulative infiltration under ponded conditions from t = 0 (Chow et al. 1988 eq. 4.3.6):
     F - psi dtheta ln(1 + F/(psi dtheta)) = K t; f = K (psi dtheta / F + 1).

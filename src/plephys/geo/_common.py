@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 
-from ..units import Q_, q, ureg
+from ..units import Q_, q, require, ureg
 
 GAMMA_W_PCF = 62.4  # unit weight of water used by US geotechnical practice (lbf/ft^3)
 
@@ -39,6 +39,21 @@ def uw(x) -> float:
     if x.dimensionality == ureg("lb/ft**3").dimensionality:
         return float((x * ureg.gravity).to("lbf/ft**3").magnitude)
     raise ValueError(f"not a unit weight or density: {x}")
+
+
+UW = ("lbf/ft**3", "lb/ft**3")  # unit weight, or a mass density (x g)
+_LAYER_DIMS = {"thickness": "ft", "gamma": UW, "gamma_sat": UW, "c": "psf", "su": "psf",
+               "E": "psf", "Es": "psf", "cv": "ft**2/s", "sigma_p": "psf"}
+
+
+def check_layers(layers, name="layers"):
+    """Validate the dimensional entries of a list of layer dicts (thickness, gamma, gamma_sat, c,
+    ...) so a bare number fails with the layer and key named. Returns new dicts (strings parsed)."""
+    out = []
+    for i, L in enumerate(layers):
+        out.append({k: require(v, _LAYER_DIMS[k], f"{name}[{i}].{k}") if k in _LAYER_DIMS else v
+                    for k, v in L.items()})
+    return out
 
 
 def deg(x) -> float:

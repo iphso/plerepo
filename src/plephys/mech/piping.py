@@ -15,7 +15,10 @@ this module adds what a hydraulic calc package needs on top of it:
 - component pressure drop scaled from a rated point dP_r (Q/Q_r)^2 with an allowable limit.
 
 Conventions: heads are returned in ft of the flowing fluid, velocity in ft/s, flow in gpm
-(pint quantities -- convert as needed). Gravity g = 9.80665 m/s^2 (32.174 ft/s^2).
+(pint quantities -- convert as needed). Dimensional INPUTS (diameters, lengths, roughness, flows,
+velocities, pressures, temperatures, densities, viscosities) must carry units; a bare number is
+refused (UnitsError). Re, e/D, f, K, L/D, C (Hazen-Williams) and leg counts are plain floats.
+Gravity g = 9.80665 m/s^2 (32.174 ft/s^2).
 References: DOE-HDBK-1012/3-92 Fluid Flow (Darcy, Moody/Colebrook, equivalent length);
 Crane TP-410 (2009) ch. 2-3 (K = f_T L/D); White, Fluid Mechanics 7e sec. 6.6-6.9;
 Colebrook (1939); Swamee & Jain (1976) J. Hydraul. Div. 102(5); Churchill (1977) Chem. Eng. 84(24);
@@ -31,7 +34,7 @@ import fluids
 import fluids.piping
 from scipy.optimize import brentq
 
-from ..units import Q_, mag, q
+from ..units import Q_, mag, q, require, strict
 from . import hydronics
 
 G = 9.80665  # m/s^2
@@ -156,6 +159,7 @@ def standard_pipe_ods() -> list:
     return sorted(v[0] for v in _B36_10.values())
 
 
+@strict(pipe_OD="in", thickness="in", ladder="in")
 def insulated_od(pipe_OD, thickness, ladder=None) -> dict:
     """Outside diameter over pipe insulation.
 
@@ -180,6 +184,7 @@ def insulated_od(pipe_OD, thickness, ladder=None) -> dict:
 # Fluid
 # ---------------------------------------------------------------------------------------------
 
+@strict(T="degC", rho="kg/m**3", nu="m**2/s", mu="Pa*s")
 def fluid(T=None, rho=None, nu=None, mu=None) -> dict:
     """Fluid properties dict {rho, mu, nu}. Give a project convention (rho + nu, or rho + mu)
     to use it; otherwise water at T from CoolProp (IAPWS-95) via hydronics.water_props."""
@@ -197,6 +202,7 @@ def fluid(T=None, rho=None, nu=None, mu=None) -> dict:
     return {"rho": rho, "mu": mu_, "nu": nu_}
 
 
+@strict(T="degC")
 def kinematic_viscosity(T) -> "Q_":
     """Water kinematic viscosity at T (CoolProp IAPWS)."""
     return fluid(T=T)["nu"]
@@ -267,14 +273,17 @@ def friction_factor(Re, eD, method="colebrook", laminar_Re=2000.0) -> float:
 # Head loss
 # ---------------------------------------------------------------------------------------------
 
+@strict(V="m/s")
 def velocity_head(V) -> "Q_":
     return (q(V) ** 2 / (2 * Q_(G, "m/s**2"))).to("ft")
 
 
+@strict(h="m", rho="kg/m**3")
 def head_to_pressure(h, rho=Q_(998.2, "kg/m**3")) -> "Q_":
     return (q(rho) * Q_(G, "m/s**2") * q(h)).to("psi")
 
 
+@strict(dp="Pa", rho="kg/m**3")
 def pressure_to_head(dp, rho=Q_(998.2, "kg/m**3")) -> "Q_":
     return (q(dp) / (q(rho) * Q_(G, "m/s**2"))).to("ft")
 
@@ -303,6 +312,12 @@ class Segment:
     K: float = 0.0
     material: str = ""
 
+    def __post_init__(self):
+        self.D = require(self.D, "m", f"Segment {self.name!r} D", allow_none=False)
+        self.L = require(self.L, "m", f"Segment {self.name!r} L", allow_none=False)
+        self.roughness = require(self.roughness, "m", f"Segment {self.name!r} roughness",
+                                 allow_none=False)
+
     @property
     def area(self):
         return (math.pi / 4 * q(self.D) ** 2).to("in**2")
@@ -313,6 +328,7 @@ class Segment:
         return (self.area * q(self.L) * self.legs).to("gal")
 
 
+@strict(flow="m**3/s")
 def segment_loss(seg: Segment, flow, fl: dict, method="colebrook", laminar_Re=2000.0,
                  fittings_f="actual") -> dict:
     """Darcy-Weisbach loss of one line at total line flow `flow` (each leg carries flow/legs):
@@ -348,6 +364,7 @@ def segment_loss(seg: Segment, flow, fl: dict, method="colebrook", laminar_Re=20
     }
 
 
+@strict(flow="m**3/s")
 def series_loss(segments, flow, fl: dict, **kw) -> dict:
     """Sum of segment losses with the same total flow through each (a series path)."""
     rows = [segment_loss(s, flow, fl, **kw) for s in segments]
@@ -360,6 +377,7 @@ def _path_head(path, Qm3s, fl, kw):
     return sum(mag(segment_loss(s, Q_(Qm3s, "m**3/s"), fl, **kw)["h"], "m") for s in path)
 
 
+@strict(flow="m**3/s")
 def parallel_split(paths, flow, fl: dict, **kw) -> dict:
     """Split `flow` between parallel paths (each a Segment or list of Segments in series) so
     that every path has the same head loss. Solved by nested root finding on the common head
@@ -383,6 +401,7 @@ def parallel_split(paths, flow, fl: dict, **kw) -> dict:
     return {"h": Q_(h, "m").to("ft"), "flows": [Q_(x, "m**3/s").to("gpm") for x in flows]}
 
 
+@strict(flow="m**3/s")
 def equal_legs_head(seg: Segment, flow, fl: dict, **kw) -> "Q_":
     """Head of a Segment computed by parallel_split over its identical legs (check: equals
     segment_loss with flow/legs per leg)."""
@@ -394,6 +413,7 @@ def equal_legs_head(seg: Segment, flow, fl: dict, **kw) -> "Q_":
 # Hazen-Williams (cold water only) -- independent check on Darcy
 # ---------------------------------------------------------------------------------------------
 
+@strict(flow="m**3/s", D="m", L="m")
 def hazen_williams_head(flow, D, L, C) -> "Q_":
     """SI form: h_f = 10.67 L Q^1.852 / (C^1.852 D^4.8704) [m, m^3/s, m]. Water ~4-25 degC,
     turbulent, D >= ~2 in. C ~ 150 copper/plastic, 130-140 new steel, 120 typical steel, 100 old."""
@@ -401,12 +421,14 @@ def hazen_williams_head(flow, D, L, C) -> "Q_":
         Q_(998, "kg/m**3") * Q_(G, "m/s**2"))
 
 
+@strict(flow="m**3/s", D="m", L="m")
 def hazen_williams_psi(flow, D, L, C) -> "Q_":
     """NFPA 13 28.2.2.1: p = 4.52 Q^1.85 / (C^1.85 d^4.87) psi per ft, Q gpm, d in (ID)."""
     Qg, d = mag(flow, "gpm"), mag(D, "in")
     return Q_(4.52 * Qg**1.85 / (float(C) ** 1.85 * d**4.87) * mag(L, "ft"), "psi")
 
 
+@strict(flow="m**3/s", D="m", L="m", roughness="m", T="degC")
 def darcy_vs_hazen_williams(flow, D, L, roughness, C, T=Q_(60, "degF")) -> dict:
     """Compare Darcy-Colebrook and Hazen-Williams for clean water; ratio = HW / Darcy.
     New clean steel (e = 0.00015 ft) at 5-7 ft/s, 2-12 in, 60 degF: C = 140 agrees within ~5 %;
@@ -423,9 +445,11 @@ def darcy_vs_hazen_williams(flow, D, L, roughness, C, T=Q_(60, "degF")) -> dict:
 # Components and velocity limits
 # ---------------------------------------------------------------------------------------------
 
+@strict(dp_rated=("psi", "ft"), Q_rated="m**3/s", flow="m**3/s", dp_max=("psi", "ft"))
 def scaled_dp(dp_rated, Q_rated, flow, dp_max=None) -> dict:
     """Component pressure drop scaled with the square of the flow ratio: dP = dP_r (Q/Q_r)^2.
-    With dp_max, reports margin = (max - dP)/max and ok."""
+    With dp_max, reports margin = (max - dP)/max and ok. dp_rated / dp_max: a pressure or a
+    head (length); flows with units."""
     r = float((q(flow) / q(Q_rated)).to("").magnitude)
     dp = q(dp_rated) * r**2
     out = {"dp": dp, "flow_ratio": r}
@@ -436,10 +460,12 @@ def scaled_dp(dp_rated, Q_rated, flow, dp_max=None) -> dict:
     return out
 
 
+@strict(flow="m**3/s", D="m")
 def velocity(flow, D, legs=1) -> "Q_":
     return (q(flow) / legs / (math.pi / 4 * q(D) ** 2)).to("ft/s")
 
 
+@strict(flow="m**3/s", v_min="m/s", v_max="m/s")
 def velocity_check(segments, flow, v_min=None, v_max=None) -> list:
     """Velocity in each leg of each Segment at total flow; flags below v_min / above v_max.
     Typical limits (caller's spec governs): hydronic 2-10 ft/s, copper <= 5-8 ft/s (CDA),

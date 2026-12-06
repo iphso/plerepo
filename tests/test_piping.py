@@ -148,15 +148,16 @@ def test_scaled_component_dp():
 
 # ---------------------------------------------------------------- pumps
 
-FS600 = ([0, 150, 300, 450, 600, 700], [182, 176, 163, 141, 106, 74])
+FS600_PTS = ([0, 150, 300, 450, 600, 700], [182, 176, 163, 141, 106, 74])
+FS600 = (Q_(FS600_PTS[0], "gpm"), Q_(FS600_PTS[1], "ft"))
 
 
 def test_pump_curve_fit_and_limits():
     p = pu.PumpCurve(*FS600, fit="pchip")
-    for qx, hx in zip(*FS600):
-        assert p.head(qx).m == pytest.approx(hx)
+    for qx, hx in zip(*FS600_PTS):
+        assert p.head(Q_(qx, "gpm")).m == pytest.approx(hx)
     quad = pu.PumpCurve(*FS600)
-    assert max(abs(quad.head(qx).m - hx) for qx, hx in zip(*FS600)) < 6   # LSQ fit residual
+    assert max(abs(quad.head(Q_(qx, "gpm")).m - hx) for qx, hx in zip(*FS600_PTS)) < 6   # LSQ fit residual
     with pytest.raises(ValueError):
         p.head(Q_(701, "gpm"))                                          # beyond the last point
     two = p.parallel(2)
@@ -168,8 +169,8 @@ def test_pump_curve_fit_and_limits():
 def test_operating_point_numeric_vs_analytic():
     a, b, c = 180.0, 0.01, -2.0e-4          # H = a + bQ - ...
     pts = [0, 200, 400, 600, 800]
-    p = pu.PumpCurve(pts, [a + b * x + c * x * x for x in pts])
-    sysc = pu.SystemCurve(static=Q_(40, "ft"), k=1.5e-4)
+    p = pu.PumpCurve(Q_(pts, "gpm"), Q_([a + b * x + c * x * x for x in pts], "ft"))
+    sysc = pu.SystemCurve(static=Q_(40, "ft"), k=Q_(1.5e-4, "ft/gpm**2"))
     num = pu.operating_point(p, sysc)
     ana = pu.operating_point_quadratic(a, b, c, 40.0, 1.5e-4)
     assert num["flow"].m == pytest.approx(ana, rel=1e-6)
@@ -183,7 +184,7 @@ def test_affinity_operating_point_on_friction_only_system():
     # pure friction system H = k Q^2 passes through the origin: affinity parabola -> the duty
     # point scales exactly with speed (Q ~ N, H ~ N^2)
     p = pu.PumpCurve(*FS600, fit="cubic")
-    sysc = pu.SystemCurve(k=2.5e-4)
+    sysc = pu.SystemCurve(k=Q_(2.5e-4, "ft/gpm**2"))
     op1 = pu.operating_point(p, sysc)
     op2 = pu.operating_point(p.affinity(speed_ratio=0.8), sysc)
     assert op2["flow"].m == pytest.approx(0.8 * op1["flow"].m, rel=1e-6)
@@ -267,7 +268,7 @@ def test_rinse_displacements_closed_form_vs_simulation():
 def test_dosing_arithmetic():
     # spec convention: 1 ppm in 1,000 gal = 0.00834 lb
     assert fl.active_mass_for_ppm(1, Q_(1000, "gal")).m == pytest.approx(0.00834)
-    d = fl.dose_to_ppm(50, Q_(10000, "gal"), 0.10, product_density=10.9)
+    d = fl.dose_to_ppm(50, Q_(10000, "gal"), 0.10, product_density=Q_(10.9, "lb/gal"))
     assert d["active_mass"].m == pytest.approx(4.17)
     assert d["mass"].m == pytest.approx(41.7) and d["volume"].m == pytest.approx(41.7 / 10.9)
     assert fl.packages(d["volume"], Q_(5, "gal"))["packages"] == 1

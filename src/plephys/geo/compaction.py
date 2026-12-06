@@ -5,6 +5,10 @@ and lot statistics (percent within limits).
 All acceptance LIMITS (minimum percent compaction, moisture window, test frequency) come from the
 governing specification and are passed in by the caller -- nothing project-specific is embedded.
 
+Units: densities / unit weights, areas, volumes and lift thicknesses must carry units (bare
+numbers raise UnitsError). Moisture contents, Gs, S, percentages and lot values are plain numbers
+(a moisture content > 1 is read as percent, <= 1 as a fraction; or pass "12 percent").
+
 References
 - ASTM D698 / D1557 (laboratory compaction; dry density rho_d = rho / (1 + w)).
 - ASTM D4718 (oversize-particle correction).
@@ -21,8 +25,8 @@ from typing import Sequence
 
 import numpy as np
 
-from ..units import Q_, q
-from ._common import GAMMA_W_PCF, uw
+from ..units import Q_, q, strict
+from ._common import GAMMA_W_PCF, UW, uw
 
 
 def _pcf(x) -> float:
@@ -35,14 +39,19 @@ def _frac(w) -> float:
     if hasattr(w, "units"):
         return float(q(w).to("").magnitude)
     w = float(w)
+    if 0.6 < w <= 2.0:   # e.g. 0.8 could be 80 % (impossible for fill) or 0.8 % (dry); 1.5 likewise
+        raise ValueError(f"moisture content {w} is ambiguous between fraction and percent; "
+                         f"pass e.g. '{w} percent' or a fraction")
     return w / 100 if w > 1 else w
 
 
+@strict(wet=UW)
 def dry_density(wet, w) -> "Q_":
     """rho_d = rho / (1 + w)."""
     return Q_(_pcf(wet) / (1 + _frac(w)), "lbf/ft**3")
 
 
+@strict(gamma_w=UW)
 def zav_dry_density(w, Gs, S=1.0, gamma_w=None) -> "Q_":
     """Dry unit weight at water content w and degree of saturation S:
     gamma_d = Gs gamma_w / (1 + w Gs / S) (S = 1: zero-air-voids curve)."""
@@ -50,6 +59,7 @@ def zav_dry_density(w, Gs, S=1.0, gamma_w=None) -> "Q_":
     return Q_(float(Gs) * gw / (1 + _frac(w) * float(Gs) / float(S)), "lbf/ft**3")
 
 
+@strict(gamma_d=UW, gamma_w=UW)
 def saturation(gamma_d, w, Gs, gamma_w=None) -> float:
     """S = w Gs / e, e = Gs gamma_w / gamma_d - 1. S > 1 is physically impossible."""
     gw = GAMMA_W_PCF if gamma_w is None else _pcf(gamma_w)
@@ -59,6 +69,7 @@ def saturation(gamma_d, w, Gs, gamma_w=None) -> float:
     return _frac(w) * float(Gs) / e
 
 
+@strict(gd_points=UW)
 def proctor_fit(w_points, gd_points, order=2, include=None, Gs=None) -> dict:
     """Fit the compaction curve and locate the peak.
 
@@ -87,10 +98,12 @@ def proctor_fit(w_points, gd_points, order=2, include=None, Gs=None) -> dict:
     return out
 
 
+@strict(gamma_d_field=UW, gamma_d_max=UW)
 def percent_compaction(gamma_d_field, gamma_d_max) -> float:
     return 100.0 * _pcf(gamma_d_field) / _pcf(gamma_d_max)
 
 
+@strict(gamma_d_field=UW, gamma_d_max=UW)
 def evaluate_test(gamma_d_field, w_field, gamma_d_max, w_opt, min_pct=95.0, w_low=None,
                   w_high=None, Gs=None, test_id=None) -> dict:
     """Acceptance of ONE field density test location against BOTH criteria (when a moisture
@@ -123,6 +136,7 @@ def evaluate_test(gamma_d_field, w_field, gamma_d_max, w_opt, min_pct=95.0, w_lo
             "density_ok": dens_ok, "moisture_ok": moist_ok, "pass": passed, "S": S, "flags": flags}
 
 
+@strict(gamma_d_max=UW)
 def evaluate_tests(tests, gamma_d_max, w_opt, **kw) -> dict:
     """tests: iterable of dicts {id, gamma_d, w}. Returns per-test results and a summary. No
     averaging: each location is accepted or rejected on its own."""
@@ -135,6 +149,7 @@ def evaluate_tests(tests, gamma_d_max, w_opt, **kw) -> dict:
             "flagged": [r["id"] for r in rows if r["flags"]]}
 
 
+@strict(area="ft**2", area_per_test="ft**2", volume="yd**3", volume_per_test="yd**3")
 def required_tests(area=None, area_per_test=None, n_lifts=1, volume=None, volume_per_test=None,
                    min_per_lift=1) -> dict:
     """Minimum number of field density tests from a frequency rule, rounding UP:
@@ -156,11 +171,13 @@ def required_tests(area=None, area_per_test=None, n_lifts=1, volume=None, volume
     return out
 
 
+@strict(thickness="ft", max_lift="ft")
 def lifts_required(thickness, max_lift) -> int:
     """Number of lifts for a fill thickness with a maximum lift thickness (round up)."""
     return math.ceil(float((q(thickness) / q(max_lift)).to("").magnitude) - 1e-9)
 
 
+@strict(gamma_d_fine=UW)
 def oversize_correction(gamma_d_fine, w_fine, P_oversize, Gm_oversize, w_oversize=0.0) -> dict:
     """ASTM D4718 correction of the laboratory maximum dry density / optimum water content for
     oversize particles (P_oversize = percent by dry mass of oversize, Gm = bulk specific gravity):

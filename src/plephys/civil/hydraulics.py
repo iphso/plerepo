@@ -5,8 +5,10 @@ Everything is computed internally in SI (m, s, m^3/s) with Manning in the SI for
 V = (1/n) R^(2/3) S^(1/2); the U.S. form V = (1.486/n) R^(2/3) S^(1/2) is the same equation
 (1.486 = 3.2808^(1/3)), so n values are unit-free and identical in both systems.
 Outputs are pint quantities in U.S. customary units (ft, cfs, ft/s); call ``.to(...)`` for SI.
-Inputs should be pint quantities; a bare float is read as SI (m, m^3/s) - never as ft or cfs.
-Section methods A(y), P(y), T(y), conveyance(y, n) are the SI float kernels (y in m).
+Dimensional inputs (lengths, depths, discharges, elevations) MUST carry units ("6 ft", "50 cfs");
+a bare number is refused (UnitsError) because it could be ft or m. Slopes (ft/ft), Manning n,
+side slopes z (H:V), Froude numbers and step counts are dimensionless plain floats.
+Section methods A(y), P(y), T(y), conveyance(y, n) are the internal SI float kernels (y in m).
 
 References
 - Chow, V.T. (1959) *Open-Channel Hydraulics*, McGraw-Hill: ch. 3 (specific energy, critical
@@ -28,14 +30,15 @@ import numpy as np
 from scipy.integrate import quad, solve_ivp
 from scipy.optimize import brentq
 
-from ..units import Q_, mag, q
+from ..units import Q_, mag, q, require, strict
 
 G = 9.80665  # m/s^2 standard gravity
 FT = 0.3048
 
 
 def _m(x, unit="m") -> float:
-    """Length (or other) magnitude in SI; bare floats are taken as already SI."""
+    """INTERNAL: magnitude in SI; bare floats are taken as already SI (float kernels only).
+    Public entry points validate their inputs with ``strict``/``require`` first."""
     if hasattr(x, "units"):
         return mag(x, unit)
     return float(x)
@@ -93,8 +96,8 @@ class Section:
         return quad(lambda e: (y - e) * self.T(e), 0.0, y, limit=200)[0]
 
     def props(self, y) -> dict:
-        """Geometry at depth y (pint length or SI float)."""
-        ym = _m(y)
+        """Geometry at depth y (a pint length, e.g. "2 ft")."""
+        ym = _m(require(y, "m", "y", allow_none=False))
         return {"y": _ft(ym), "A": Q_(self.A(ym), "m**2").to("ft**2"),
                 "P": _ft(self.P(ym)), "T": _ft(self.T(ym)), "R": _ft(self.R(ym)),
                 "D_hyd": _ft(self.A(ym) / self.T(ym)) if self.T(ym) > 0 else Q_(math.inf, "ft")}
@@ -111,7 +114,8 @@ class Trapezoidal(Section):
     depth_limit: object = None
 
     def __post_init__(self):
-        self.b = _m(self.b)
+        self.b = _m(require(self.b, "m", "b"))
+        self.depth_limit = require(self.depth_limit, "m", "depth_limit")
         self.z2 = self.z1 if self.z2 is None else float(self.z2)
         self.z1 = float(self.z1)
         self.y_max = _m(self.depth_limit) if self.depth_limit is not None else math.inf
@@ -152,7 +156,7 @@ class Circular(Section):
     D: object = 1.0
 
     def __post_init__(self):
-        self.D = _m(self.D)
+        self.D = _m(require(self.D, "m", "D", allow_none=False))
         if self.D <= 0:
             raise ValueError("diameter must be positive")
         self.y_max = self.D
@@ -194,13 +198,13 @@ class Irregular(Section):
     n_values: list | None = None
 
     def __post_init__(self):
-        self.x = np.array([_m(s) for s in self.stations], float)
-        self.z = np.array([_m(e) for e in self.elevations], float)
+        self.x = np.array([_m(s) for s in require(list(self.stations), "m", "stations")], float)
+        self.z = np.array([_m(e) for e in require(list(self.elevations), "m", "elevations")], float)
         if len(self.x) < 3 or len(self.x) != len(self.z) or np.any(np.diff(self.x) < 0):
             raise ValueError("need >= 3 points with non-decreasing stations")
         self.zmin = float(self.z.min())
         self.y_max = float(min(self.z[0], self.z[-1]) - self.zmin)
-        self.breaks = [_m(b) for b in (self.n_breaks or [])]
+        self.breaks = [_m(b) for b in require(list(self.n_breaks or []), "m", "n_breaks")]
         if self.n_values is not None and len(self.n_values) != len(self.breaks) + 1:
             raise ValueError("n_values must have len(n_breaks)+1 entries")
 
@@ -301,6 +305,7 @@ def _n(sec: Section, n):
     return float(n)
 
 
+@strict(y="m")
 def manning_Q(section: Section, y, S, n=None) -> dict:  # noqa: N802
     """Uniform-flow discharge at depth y: Q = (1/n) A R^(2/3) S^(1/2) (SI) = (1.486/n)... (US).
     Chow (1959) eq. 5-7. S is the friction (= bed, for uniform flow) slope, ft/ft."""
@@ -312,6 +317,7 @@ def manning_Q(section: Section, y, S, n=None) -> dict:  # noqa: N802
     return {"Q": _cfs(Qm), "V": _fps(Qm / A), "A": Q_(A, "m**2").to("ft**2"), "R": _ft(section.R(ym))}
 
 
+@strict(Q="m**3/s")
 def normal_depth(section: Section, Q, S, n=None) -> dict:
     """Normal depth y_n solving Q = K(y) sqrt(S) by bracketed root finding (brentq).
 
@@ -355,6 +361,7 @@ def normal_depth(section: Section, Q, S, n=None) -> dict:
             "two_roots": two_roots}
 
 
+@strict(q_unit="m**2/s")
 def wide_channel_normal_depth(q_unit, S, n) -> "Q_":
     """Closed form for a very wide rectangular channel (R ~ y): y_n = (q n / sqrt(S))^(3/5) (SI).
     q_unit is discharge per unit width. Independent check on normal_depth()."""
@@ -362,6 +369,7 @@ def wide_channel_normal_depth(q_unit, S, n) -> "Q_":
     return _ft((qm * float(n) / math.sqrt(float(S))) ** 0.6)
 
 
+@strict(D="m")
 def pipe_full_flow(D, S, n) -> dict:
     """Manning full-pipe capacity: Q_full = (1/n)(pi D^2/4)(D/4)^(2/3) S^(1/2) (SI);
     US: Q = 0.463/n D^(8/3) S^(1/2) with D in ft (HEC-22 eq. 7-?)."""
@@ -371,6 +379,7 @@ def pipe_full_flow(D, S, n) -> dict:
     return {"Q_full": _cfs(Qm), "V_full": _fps(Qm / A), "A_full": Q_(A, "m**2").to("ft**2")}
 
 
+@strict(Q="m**3/s", D="m")
 def friction_slope_full(Q, D, n) -> float:
     """Pressure-flow friction slope in a full circular pipe: Sf = (Q n / (A R^(2/3)))^2 (SI),
     = (Q n / (1.486 A R^(2/3)))^2 (US). HEC-22 eq. 7-?."""
@@ -383,13 +392,18 @@ def friction_slope_full(Q, D, n) -> float:
 # Critical flow, Froude, specific energy, momentum, hydraulic jump
 # ---------------------------------------------------------------------------------------------
 
+@strict(Q="m**3/s", y="m")
 def froude(section: Section, Q, y) -> float:
     """Fr = V / sqrt(g D_h), D_h = A/T (Chow eq. 1-?)."""
-    ym, Qm = _m(y), _flow(Q)
+    return _froude(section, _flow(Q), _m(y))
+
+
+def _froude(section, Qm, ym):
     A, T = section.A(ym), section.T(ym)
     return Qm / A / math.sqrt(G * A / T)
 
 
+@strict(Q="m**3/s")
 def critical_depth(section: Section, Q, n=None) -> dict:
     """Critical depth from Q^2 alpha T / (g A^3) = 1 (Chow eq. 4-3); alpha from the section's
     conveyance subdivision (1 for simple sections). Also returns E_c and V_c."""
@@ -416,18 +430,21 @@ def critical_depth(section: Section, Q, n=None) -> dict:
     return {"y_c": _ft(yc), "V_c": _fps(Qm / A), "E_c": _ft(yc + Qm**2 / (2 * G * A**2))}
 
 
+@strict(q_unit="m**2/s")
 def critical_depth_rectangular(q_unit) -> "Q_":
     """Closed form y_c = (q^2/g)^(1/3) for a rectangular channel (q per unit width)."""
     qm = _m(q_unit, "m**2/s")
     return _ft((qm**2 / G) ** (1 / 3))
 
 
+@strict(Q="m**3/s", y="m")
 def specific_energy(section: Section, Q, y) -> "Q_":
     """E = y + alpha V^2/2g (Chow eq. 3-?), alpha = 1 for simple sections."""
     ym, Qm = _m(y), _flow(Q)
     return _ft(ym + Qm**2 / (2 * G * section.A(ym) ** 2))
 
 
+@strict(Q="m**3/s", E="m")
 def alternate_depths(section: Section, Q, E) -> dict:
     """Subcritical and supercritical depths having specific energy E (ValueError if E < E_c)."""
     Qm, Em = _flow(Q), _m(E)
@@ -441,12 +458,17 @@ def alternate_depths(section: Section, Q, E) -> dict:
     return {"y_supercritical": _ft(y_sup), "y_subcritical": _ft(y_sub) if y_sub else None, "y_c": _ft(yc)}
 
 
+@strict(Q="m**3/s", y="m")
 def momentum_function(section: Section, Q, y) -> float:
     """Specific force M = Q^2/(g A) + A ybar (m^3), Chow eq. 3-?. Conserved across a jump."""
-    ym, Qm = _m(y), _flow(Q)
+    return _momentum(section, _flow(Q), _m(y))
+
+
+def _momentum(section, Qm, ym):
     return Qm**2 / (G * section.A(ym)) + section.A_ybar(ym)
 
 
+@strict(Q="m**3/s", y1="m")
 def hydraulic_jump(section: Section, Q, y1) -> dict:
     """Sequent depth by conservation of the momentum function M(y1) = M(y2) (any prismatic
     section, horizontal frictionless floor). Returns y2, Fr1, energy loss E1 - E2, jump length
@@ -454,8 +476,8 @@ def hydraulic_jump(section: Section, Q, y1) -> dict:
     Given a subcritical y1 the supercritical conjugate is returned instead."""
     y1m, Qm = _m(y1), _flow(Q)
     yc = critical_depth(section, Q)["y_c"].to("m").magnitude
-    M1 = momentum_function(section, Q, y1m)
-    f = lambda y: momentum_function(section, Q, y) - M1  # noqa: E731
+    M1 = _momentum(section, Qm, y1m)
+    f = lambda y: _momentum(section, Qm, y) - M1  # noqa: E731
     if abs(y1m - yc) < 1e-12:
         raise ValueError("y1 equals critical depth: no jump")
     if y1m < yc:
@@ -469,10 +491,11 @@ def hydraulic_jump(section: Section, Q, y1) -> dict:
         y2 = brentq(f, 1e-9 * yc, yc, xtol=1e-12)
     E1 = y1m + Qm**2 / (2 * G * section.A(y1m) ** 2)
     E2 = y2 + Qm**2 / (2 * G * section.A(y2) ** 2)
-    return {"y1": _ft(y1m), "y2": _ft(y2), "Fr1": froude(section, Q, y1m), "Fr2": froude(section, Q, y2),
+    return {"y1": _ft(y1m), "y2": _ft(y2), "Fr1": _froude(section, Qm, y1m), "Fr2": _froude(section, Qm, y2),
             "E_loss": _ft(E1 - E2), "L_jump_approx": _ft(6.1 * max(y1m, y2))}
 
 
+@strict(y1="m")
 def jump_rectangular(y1, Fr1) -> dict:
     """Belanger closed form for a rectangular channel: y2/y1 = (sqrt(1 + 8 Fr1^2) - 1)/2;
     head loss dE = (y2 - y1)^3 / (4 y1 y2) (Chow eqs. 3-20, 15-?)."""
@@ -494,6 +517,7 @@ def _E(section, Qm, y, nn=0.013):
     return y + a * Qm**2 / (2 * G * section.A(y) ** 2)
 
 
+@strict(Q="m**3/s", y_start="m", y_end="m")
 def gvf_direct_step(section: Section, Q, S0, n, y_start, y_end, steps=200) -> dict:
     """Direct-step method (prismatic channel): dx = (E2 - E1) / (S0 - Sf_avg), Sf_avg the
     arithmetic mean of the end friction slopes (Chow sec. 10-2). Returns station offsets
@@ -511,6 +535,7 @@ def gvf_direct_step(section: Section, Q, S0, n, y_start, y_end, steps=200) -> di
     return {"x": Q_(np.array(x) / FT, "ft"), "y": Q_(ys / FT, "ft")}
 
 
+@strict(Q="m**3/s", stations="m", bed_elevations="m", wse_control="m")
 def gvf_standard_step(section, Q, n, stations, bed_elevations, wse_control, regime="subcritical") -> dict:
     """Standard-step water-surface profile (Chow sec. 10-3, HEC-RAS energy equation):
         WS2 + a2 V2^2/2g = WS1 + a1 V1^2/2g + L * (Sf1 + Sf2)/2
@@ -563,6 +588,7 @@ def gvf_standard_step(section, Q, n, stations, bed_elevations, wse_control, regi
             "y": Q_(np.array(depth) / FT, "ft"), "V": Q_(np.array(vel), "m/s").to("ft/s"), "flags": flags}
 
 
+@strict(Q="m**3/s", y0="m", x_span="m")
 def gvf_ode(section: Section, Q, S0, n, y0, x_span) -> dict:
     """Independent check: integrate dy/dx = (S0 - Sf) / (1 - Fr^2) (Chow eq. 9-13) with RK45
     (rtol 1e-10). x_span = (x0, x1) in length units; integrate upstream with x1 < x0."""
@@ -579,7 +605,7 @@ def gvf_ode(section: Section, Q, S0, n, y0, x_span) -> dict:
     if not sol.success:
         raise ValueError(sol.message)
     return {"x": Q_(sol.t / FT, "ft"), "y": Q_(sol.y[0] / FT, "ft"),
-            "y_at": lambda x: _ft(float(sol.sol(_m(x))[0]))}
+            "y_at": lambda x: _ft(float(sol.sol(_m(require(x, "m", "x", allow_none=False)))[0]))}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -593,7 +619,7 @@ def _pipe_free_surface(sec: "Circular", Qm, S0, nn, y_dn, L):
     never does). Steep pipes: an S1 profile that falls to critical depth marks a hydraulic jump;
     upstream of it the flow is supercritical at normal depth."""
     D = sec.D
-    nd = normal_depth(sec, Qm, S0, nn)
+    nd = normal_depth(sec, Q_(Qm, "m**3/s"), S0, nn)
     yn, yc = nd["y_n"].to("m").magnitude, nd["y_c"].to("m").magnitude
     steep = yn <= yc
     if y_dn <= yc * (1 + 1e-6):
@@ -631,6 +657,7 @@ def _pipe_free_surface(sec: "Circular", Qm, S0, nn, y_dn, L):
     return float(sol.y[0][-1]), regime, None
 
 
+@strict(tailwater="m")
 def storm_drain_hgl(reaches: list[dict], tailwater, K_exit=1.0, exit_loss_on="EGL") -> dict:
     """Backwater HGL/EGL through a storm-drain run of circular pipes, walking upstream from the
     outfall (FHWA HEC-22 ch. 7 energy-grade-line method; gradually-varied flow in part-full reaches).
@@ -657,13 +684,16 @@ def storm_drain_hgl(reaches: list[dict], tailwater, K_exit=1.0, exit_loss_on="EG
     Returns per-reach rows and the minimum freeboard.
     """
     tw = _m(tailwater)
+    dims = {"D": "m", "L": "m", "Q": "m**3/s", "inv_up": "m", "inv_dn": "m", "rim": "m"}
+    reaches = [{k: require(v, dims[k], f"reaches[{i}].{k}") if k in dims else v for k, v in r.items()}
+               for i, r in enumerate(reaches)]
     rows = []
     hgl_dn_struct = tw
     for idx, r in enumerate(reversed(reaches)):
         D, L, nn, Qm = _m(r["D"]), _m(r["L"]), float(r["n"]), _flow(r["Q"])
         iu, idn = _m(r["inv_up"]), _m(r["inv_dn"])
         S0 = (iu - idn) / L
-        sec = Circular(D)
+        sec = Circular(Q_(D, "m"))
         Af = sec.A_full
         Vf = Qm / Af
         hv_f = Vf**2 / (2 * G)

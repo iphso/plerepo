@@ -8,6 +8,9 @@ consistent: a U.S. weir coefficient C (ft^0.5/s) is converted internally to the 
 discharge coefficient Cd via C = Cd (2/3) sqrt(2 g) (so C = 3.33 <-> Cd = 0.623).
 
 Outputs: U.S. customary (cfs, ft, ft/s, in) pint quantities.
+Inputs: every length, head, elevation, discharge and velocity must carry units ("2 ft", "50 cfs");
+a bare number is refused (UnitsError). Coefficients (C_us in ft^0.5/s by convention, Cd, n, Ss,
+SF, k_e), slopes (ft/ft) and angles given as *_deg floats are plain numbers.
 
 References
 - Brater, King, Lindell & Wei (1996) *Handbook of Hydraulics* 7th ed., ch. 4 (orifices), ch. 5
@@ -34,7 +37,7 @@ import math
 import numpy as np
 from scipy.optimize import brentq
 
-from ..units import Q_, mag, q
+from ..units import Q_, mag, require, strict
 from .hydraulics import Circular, G, critical_depth
 
 FT = 0.3048
@@ -70,6 +73,7 @@ def C_si_to_us(C_si) -> float:  # noqa: N802
 # Weirs
 # ---------------------------------------------------------------------------------------------
 
+@strict(L="m", H="m", approach_velocity="m/s")
 def weir_rectangular(L, H, C_us=None, Cd=None, contractions=0, approach_velocity=None) -> dict:
     """Rectangular weir Q = Cd (2/3) sqrt(2g) L' H_e^1.5 with Francis end contractions
     L' = L - 0.1 N H (Brater & King eq. 5-?) and optional approach-velocity head
@@ -90,6 +94,7 @@ def weir_rectangular(L, H, C_us=None, Cd=None, contractions=0, approach_velocity
             "C_us": Cd_to_C_us(cd)}
 
 
+@strict(L="m", H="m", P="m", B="m")
 def weir_kindsvater_carter(L, H, P, B=None) -> dict:
     """Sharp-crested rectangular weir by Kindsvater-Carter (USBR WMM ch. 7, ISO 1438).
     Full-width (B = L or None): Ce = 0.602 + 0.075 H/P, kb = -0.001 ft, kh = 0.003 ft.
@@ -106,6 +111,7 @@ def weir_kindsvater_carter(L, H, P, B=None) -> dict:
     return {"Q": Q_(Qc, "cfs"), "Ce": Ce}
 
 
+@strict(H="m")
 def weir_v_notch(theta_deg, H, Cd=0.58) -> dict:
     """Triangular (V-notch) sharp-crested weir: Q = Cd (8/15) sqrt(2g) tan(theta/2) H^2.5.
     Cd ~ 0.58 for a fully contracted 90-degree notch (USBR WMM Table 7-?)."""
@@ -114,6 +120,7 @@ def weir_v_notch(theta_deg, H, Cd=0.58) -> dict:
     return {"Q": _cfs(Qm)}
 
 
+@strict(L="m", H="m", approach_velocity="m/s", H_downstream="m")
 def weir_broad_crested(L, H, C_us=None, approach_velocity=None, H_downstream=None) -> dict:
     """Broad-crested weir Q = C L H^1.5. With C_us omitted the ideal critical-depth value is used:
     Q = (2/3)^1.5 sqrt(g) L H^1.5 -> C = 3.087 ft^0.5/s (Cd = 0.577) - an UPPER bound; field
@@ -140,15 +147,21 @@ def weir_broad_crested(L, H, C_us=None, approach_velocity=None, H_downstream=Non
 
 
 def villemonte_factor(H1, H2, n=1.5) -> float:
-    """Villemonte (1947): Q_s/Q_f = [1 - (H2/H1)^n]^0.385, n = 1.5 rectangular, 2.5 V-notch."""
-    h1 = _m(H1) if hasattr(H1, "units") else float(H1)  # floats allowed: only the ratio matters
-    h2 = _m(H2) if hasattr(H2, "units") else float(H2)
+    """Villemonte (1947): Q_s/Q_f = [1 - (H2/H1)^n]^0.385, n = 1.5 rectangular, 2.5 V-notch.
+    H1, H2: two heads as lengths with units, or two bare numbers in the SAME unit (only the
+    ratio matters, so bare numbers are unambiguous). Mixing a quantity and a bare number raises."""
+    if hasattr(H1, "units") != hasattr(H2, "units"):
+        raise ValueError("villemonte_factor: give both heads with units or both as bare numbers "
+                         "in the same unit")
+    h1 = _m(require(H1, "m", "H1")) if hasattr(H1, "units") else float(H1)
+    h2 = _m(require(H2, "m", "H2")) if hasattr(H2, "units") else float(H2)
     r = h2 / h1
     if r >= 1:
         return 0.0
     return (1 - r**n) ** 0.385
 
 
+@strict(L_net="m", H_e="m")
 def weir_ogee(L_net, H_e, C_us, N_piers=0, K_p=0.0, K_a=0.0) -> dict:
     """USBR Design of Small Dams eq. 9-?: Q = C L_e H_e^1.5, L_e = L' - 2(N K_p + K_a) H_e.
     C from the USBR curves (C_0 vs P/H_d, corrected for H_e/H_d, upstream slope, apron and
@@ -165,6 +178,7 @@ def weir_ogee(L_net, H_e, C_us, N_piers=0, K_p=0.0, K_a=0.0) -> dict:
 # Orifices
 # ---------------------------------------------------------------------------------------------
 
+@strict(area="m**2", head_to_centroid="m")
 def orifice(area, head_to_centroid, Cd=0.6) -> dict:
     """Submerged / free orifice Q = Cd A sqrt(2 g h), h = head on the centroid (free discharge)
     or the difference of upstream and downstream water surfaces (submerged)."""
@@ -173,6 +187,7 @@ def orifice(area, head_to_centroid, Cd=0.6) -> dict:
     return {"Q": _cfs(Qm), "V": Q_(Qm / A if A else 0.0, "m/s").to("ft/s")}
 
 
+@strict(b="m", z_invert="m", height="m", wse="m", tailwater="m")
 def orifice_rectangular_integrated(b, z_invert, height, wse, Cd=0.6, tailwater=None) -> dict:
     """Rectangular orifice (width b, opening from z_invert to z_invert + height) at water surface
     wse. Three regimes (Brater & King ch. 4; HEC-22 sec. 8.4.2 / county outlet-structure practice):
@@ -201,6 +216,7 @@ def orifice_rectangular_integrated(b, z_invert, height, wse, Cd=0.6, tailwater=N
     return {"Q": _cfs(Qm), "regime": "orifice (integrated)", "Q_centroid_formula": _cfs(Qc)}
 
 
+@strict(D="m", z_invert="m", wse="m", tailwater="m")
 def orifice_circular(D, z_invert, wse, Cd=0.6, tailwater=None) -> dict:
     """Circular orifice of diameter D with invert z_invert at water surface wse (free outfall):
     Q = Cd sqrt(2g) * integral over the wetted opening of w(z) sqrt(wse - z) dz (ideal-fluid
@@ -227,12 +243,13 @@ def orifice_circular(D, z_invert, wse, Cd=0.6, tailwater=None) -> dict:
 # Rating curves
 # ---------------------------------------------------------------------------------------------
 
+@strict(elevations="m")
 def combined_rating(elevations, outlets: dict) -> dict:
     """Stage-discharge table summing independent outlets (each a callable wse_quantity -> Q
     quantity, e.g. lambda z: weir_broad_crested(L, z - crest, C).Q). Returns per-outlet columns.
     Valid only when the outlets do not interact (no shared riser/barrel control): check the
     barrel/outlet-pipe capacity separately and cap with min()."""
-    zs = [q(z, "ft") if not hasattr(z, "units") else z for z in elevations]
+    zs = list(elevations)
     cols = {k: [] for k in outlets}
     tot = []
     for z in zs:
@@ -264,6 +281,7 @@ HDS5_INLET = {
 }
 
 
+@strict(Q="m**3/s", D="m")
 def culvert_inlet_control(Q, D, S, inlet="concrete_pipe_square_edge_headwall", coeffs=None, Ku=1.0) -> dict:
     """HDS-5 inlet-control headwater for a circular culvert (U.S. eqs., Ku = 1.0):
       unsubmerged form 1: HW/D = Hc/D + K (Q/(A D^0.5))^M - 0.5 S   (Hc = d_c + V_c^2/2g)
@@ -305,6 +323,7 @@ def culvert_inlet_control(Q, D, S, inlet="concrete_pipe_square_edge_headwall", c
     return {"HW": Q_(hwd * Df, "ft"), "HW_over_D": hwd, "Q_over_AD05": x, "regime": regime}
 
 
+@strict(Q="m**3/s", D="m", L="m", TW="m", inv_out="m")
 def culvert_outlet_control(Q, D, L, n, S, TW, ke=0.5, inv_out=None) -> dict:
     """HDS-5 full-flow outlet control for a circular barrel (U.S.):
       H = [1 + k_e + 29 n^2 L / R^1.33] V^2/2g, h_o = max(TW depth, (d_c + D)/2),
@@ -322,6 +341,7 @@ def culvert_outlet_control(Q, D, L, n, S, TW, ke=0.5, inv_out=None) -> dict:
             "d_c": Q_(dc, "ft")}
 
 
+@strict(Q="m**3/s", D="m", L="m", TW="m")
 def culvert_headwater(Q, D, L, n, S, TW, ke=0.5, inlet="concrete_pipe_square_edge_headwall") -> dict:
     """Controlling headwater = max(inlet control, outlet control) per HDS-5."""
     ic = culvert_inlet_control(Q, D, S, inlet)
@@ -334,6 +354,7 @@ def culvert_headwater(Q, D, L, n, S, TW, ke=0.5, inlet="concrete_pipe_square_edg
 # Riprap
 # ---------------------------------------------------------------------------------------------
 
+@strict(V="m/s")
 def riprap_isbash(V, Ss=2.65, turbulence="high") -> dict:
     """Isbash (USACE EM 1110-2-1601 / HEC-14 sec. 10.?): D = V^2 / (2 g C^2 (Ss - 1)),
     C = 0.86 high turbulence (jets, outlet scour) or 1.20 low turbulence. D is the equivalent
@@ -345,6 +366,7 @@ def riprap_isbash(V, Ss=2.65, turbulence="high") -> dict:
     return {"D50": Q_(D, "m").to("inch"), "W50": Q_(W, "N").to("lbf"), "C": C}
 
 
+@strict(V="m/s", d_avg="m")
 def riprap_hec11(V, d_avg, Ss=2.65, SF=1.2, bank_angle_deg=None, repose_deg=42.0) -> dict:
     """FHWA HEC-11 (1989) eq. 4 (U.S.): D50 = 0.001 C V^3 / (d_avg^0.5 K1^1.5) ft, with
     C = Csg Csf = [2.12/(Ss-1)^1.5] [(SF/1.2)^1.5] and K1 = sqrt(1 - sin^2(theta)/sin^2(phi))
@@ -364,6 +386,7 @@ def riprap_hec11(V, d_avg, Ss=2.65, SF=1.2, bank_angle_deg=None, repose_deg=42.0
     return {"D50": Q_(D50, "ft").to("inch"), "K1": K1, "C": Csg * Csf}
 
 
+@strict(V="m/s", d="m")
 def riprap_usace(V, d, Ss=2.65, SF=1.1, Cs=0.30, Cv=1.0, CT=1.0, K1=1.0, d85_d15=None) -> dict:
     """USACE EM 1110-2-1601 eq. 3-3: D30 = SF Cs Cv CT d [ (gw/(gs-gw))^0.5 V / sqrt(K1 g d) ]^2.5.
     Cs = 0.30 angular / 0.375 rounded stone; Cv = 1.0 straight channels (1.25 at ends of
@@ -374,6 +397,7 @@ def riprap_usace(V, d, Ss=2.65, SF=1.1, Cs=0.30, Cv=1.0, CT=1.0, K1=1.0, d85_d15
     return {"D30": Q_(D30, "m").to("inch"), "D50_approx": Q_(1.2 * D30, "m").to("inch")}
 
 
+@strict(Q="m**3/s", D="m", TW="m")
 def riprap_outlet_apron_hec14(Q, D, TW) -> dict:
     """FHWA HEC-14 (2006) eq. 10.4 riprap apron at a circular pipe outlet (U.S.):
     D50 = 0.2 D (Q / (sqrt(g) D^2.5))^(4/3) (D / TW). TW = tailwater depth; HEC-14 states that
@@ -386,6 +410,7 @@ def riprap_outlet_apron_hec14(Q, D, TW) -> dict:
     return {"D50": Q_(D50, "ft").to("inch"), "Q_over_D25": Qc / Df**2.5}
 
 
+@strict(q_unit="m**2/s")
 def chute_flow_on_slope(q_unit, slope, n) -> dict:
     """Uniform (normal) flow per unit width down an embankment face or chute (wide channel):
     y_n = (q n / sqrt(S))^(3/5) SI; V = q / y_n. Gives the velocity for riprap / ACB checks

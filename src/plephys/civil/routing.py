@@ -13,7 +13,10 @@ solved here for the stage at each step by root-finding on the continuous S(z) an
 (no interpolation in a tabulated 2S/dt+O curve), so it conserves mass exactly under trapezoidal
 integration of I and O.
 
-Units: elevations ft, areas ft^2 (or acres), storage ac-ft, flows cfs (pint quantities).
+Units: outputs in elevations ft, areas ft^2, storage ac-ft, flows cfs. Every dimensional input
+(elevation, area, time, flow, length) must carry units; bare numbers are refused (UnitsError).
+A rating callable must return a discharge quantity (or a dict with one under 'Q').
+Weir coefficients C_us (ft^0.5/s convention) are plain floats.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
 
-from ..units import Q_, mag, q
+from ..units import Q_, mag, require, strict
 
 FT3_PER_ACFT = 43560.0  # nominal; conversions below go through pint (U.S. survey acre, +4 ppm)
 
@@ -34,17 +37,15 @@ def _acft(ft3):
     return Q_(ft3, "ft**3").to("acre*ft")
 
 
-def _v(x, unit):
-    """Magnitude in `unit`; dimensional inputs must be pint quantities (no silent unit guess)."""
-    if not hasattr(x, "units"):
-        raise TypeError(f"pass a pint quantity (expected units compatible with {unit!r}), got {x!r}")
-    return mag(x, unit)
+def _v(x, unit, name="value"):
+    """Magnitude in `unit`; dimensional inputs must carry units (no silent unit guess)."""
+    return mag(require(x, unit, name, allow_none=False), unit)
 
 
-def _arr(x, unit):
+def _arr(x, unit, name="values"):
     if hasattr(x, "units"):
-        return np.atleast_1d(np.asarray(x.to(unit).magnitude, float))
-    return np.array([_v(v, unit) for v in x], float)
+        return np.atleast_1d(np.asarray(require(x, unit, name).to(unit).magnitude, float))
+    return np.array([mag(v, unit) for v in require(list(x), unit, name, allow_none=False)], float)
 
 
 @dataclass
@@ -59,8 +60,8 @@ class StageStorage:
     method: str = "average_end"
 
     def __post_init__(self):
-        self.z = _arr(self.elevations, "ft")
-        self.a = _arr(self.areas, "ft**2")
+        self.z = _arr(self.elevations, "ft", "elevations")
+        self.a = _arr(self.areas, "ft**2", "areas")
         if len(self.z) < 2 or len(self.z) != len(self.a) or np.any(np.diff(self.z) <= 0):
             raise ValueError("need >= 2 increasing elevations with matching areas")
         if np.any(self.a < 0):
@@ -99,11 +100,11 @@ class StageStorage:
 
     def storage(self, z) -> "Q_":
         """Cumulative storage above the lowest contour at stage z (ac-ft)."""
-        return _acft(self.storage_ft3(_v(z, "ft")))
+        return _acft(self.storage_ft3(_v(z, "ft", "z")))
 
     def stage(self, S) -> "Q_":
         """Inverse: stage holding storage S."""
-        s = _v(S, "ft**3")
+        s = _v(S, "ft**3", "S")
         if s < 0 or s > self.cum[-1] * (1 + 1e-12):
             raise ValueError("storage outside the table range")
         z = brentq(lambda z: self.storage_ft3(z) - s, self.z[0], self.z[-1], xtol=1e-10)
@@ -123,9 +124,9 @@ def _outflow_fn(outflow):
         def f(z):
             r = outflow(Q_(z, "ft"))
             r = r["Q"] if isinstance(r, dict) else r
-            return float(r.to("cfs").m) if hasattr(r, "units") else float(r)
+            return mag(require(r, "cfs", "outflow(z) result", allow_none=False), "cfs")
         return f
-    ze, Qe = _arr(outflow[0], "ft"), _arr(outflow[1], "cfs")
+    ze, Qe = _arr(outflow[0], "ft", "outflow[0] (stages)"), _arr(outflow[1], "cfs", "outflow[1] (flows)")
 
     def g(z):
         if z > ze[-1] + 1e-9:
@@ -135,9 +136,9 @@ def _outflow_fn(outflow):
 
 
 def _resample(t, I, dt, t_end):
-    tt, II = _arr(t, "s"), _arr(I, "cfs")
-    h = _v(dt, "s") if dt is not None else float(np.min(np.diff(tt)))
-    te = _v(t_end, "s") if t_end is not None else tt[-1]
+    tt, II = _arr(t, "s", "t"), _arr(I, "cfs", "inflow")
+    h = _v(dt, "s", "dt") if dt is not None else float(np.min(np.diff(tt)))
+    te = _v(t_end, "s", "t_end") if t_end is not None else tt[-1]
     n = int(math.floor((te - tt[0]) / h + 1e-9))
     tg = tt[0] + h * np.arange(n + 1)
     return tg, np.interp(tg, tt, II, right=0.0), h
@@ -154,7 +155,7 @@ def route_modified_puls(t, inflow, stage_storage: StageStorage, outflow, z0=None
     tg, I, h = _resample(t, inflow, dt, t_end)
     O_of = _outflow_fn(outflow)
     ss = stage_storage
-    z = ss.z[0] if z0 is None else _v(z0, "ft")
+    z = ss.z[0] if z0 is None else _v(z0, "ft", "z0")
     S = ss.storage_ft3(z)
     zs, Ss, Os = [z], [S], [O_of(z)]
     zmax_tab = ss.z[-1]
@@ -188,8 +189,8 @@ def route_modified_puls(t, inflow, stage_storage: StageStorage, outflow, z0=None
 def route_ode(t, inflow, stage_storage: StageStorage, outflow, z0=None, t_end=None, rtol=1e-9) -> dict:
     """Independent check: integrate the continuity equation dS/dt = I(t) - O(z(S)) with an
     adaptive RK (LSODA) using piecewise-linear I(t). Same stage-storage and rating."""
-    tt, II = _arr(t, "s"), _arr(inflow, "cfs")
-    te = _v(t_end, "s") if t_end is not None else tt[-1]
+    tt, II = _arr(t, "s", "t"), _arr(inflow, "cfs", "inflow")
+    te = _v(t_end, "s", "t_end") if t_end is not None else tt[-1]
     O_of = _outflow_fn(outflow)
     ss = stage_storage
     zmin, smax = ss.z[0], ss.cum[-1]
@@ -204,7 +205,7 @@ def route_ode(t, inflow, stage_storage: StageStorage, outflow, z0=None, t_end=No
     def rhs(tc, y):
         return [float(np.interp(tc, tt, II, right=0.0)) - O_of(z_of_S(y[0]))]
 
-    S0 = ss.storage_ft3(zmin if z0 is None else _v(z0, "ft"))
+    S0 = ss.storage_ft3(zmin if z0 is None else _v(z0, "ft", "z0"))
     teval = np.linspace(tt[0], te, 2001)
     sol = solve_ivp(rhs, (tt[0], te), [S0], method="LSODA", rtol=rtol, atol=1e-6, t_eval=teval,
                     max_step=float(np.min(np.diff(tt))) / 4)
@@ -219,6 +220,7 @@ def route_ode(t, inflow, stage_storage: StageStorage, outflow, z0=None, t_end=No
             "storage_max": _acft(Sv.max())}
 
 
+@strict(wse_max="ft", top_of_berm="ft", required_freeboard="ft", spillway_crest="ft")
 def freeboard_check(wse_max, top_of_berm, required_freeboard, spillway_crest=None) -> dict:
     """Freeboard = top of berm/dam - max water surface; compare to the required value.
     If a spillway crest is given, report the head on it (wse - crest; > 0 means the emergency
@@ -233,6 +235,7 @@ def freeboard_check(wse_max, top_of_berm, required_freeboard, spillway_crest=Non
     return out
 
 
+@strict(crest="ft", top_of_berm="ft", required_freeboard="ft", L="ft")
 def spillway_capacity_at_freeboard(crest, top_of_berm, required_freeboard, L, C_us) -> dict:
     """Largest spillway discharge that keeps the required freeboard: head H = top - freeboard -
     crest, Q = C L H^1.5 (broad-crested / weir form, C in U.S. units). Also the head needed for a
@@ -243,6 +246,7 @@ def spillway_capacity_at_freeboard(crest, top_of_berm, required_freeboard, L, C_
     return {"H_available": Q_(H, "ft"), "Q_max": Q_(float(C_us) * _v(L, "ft") * H**1.5, "cfs"), "ok": True}
 
 
+@strict(Q="cfs", L="ft")
 def spillway_head_for_Q(Q, L, C_us) -> "Q_":
     """Head on a weir crest for discharge Q: H = (Q / (C L))^(2/3) (U.S. units)."""
     return Q_((_v(Q, "cfs") / (float(C_us) * _v(L, "ft"))) ** (2 / 3), "ft")

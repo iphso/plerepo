@@ -46,13 +46,13 @@ def test_peak_factor_limits():
 
 
 def test_nec_ambient_and_bundling():
-    assert am.ambient_correction(90, 40) == pytest.approx(0.91, abs=0.005)   # NEC table 0.91
-    assert am.ambient_correction(75, 40) == pytest.approx(0.88, abs=0.005)   # NEC table 0.88
+    assert am.ambient_correction(Q_(90, "degC"), Q_(40, "degC")) == pytest.approx(0.91, abs=0.005)   # NEC table 0.91
+    assert am.ambient_correction(Q_(75, "degC"), Q_(40, "degC")) == pytest.approx(0.88, abs=0.005)   # NEC table 0.88
     assert am.bundling_factor(3) == 1.0 and am.bundling_factor(9) == 0.7 and am.bundling_factor(50) == 0.35
-    r = am.corrected_ampacity(Q_(260, "A"), T_rating=90, T_ambient=40, n_ccc=6,
+    r = am.corrected_ampacity(Q_(260, "A"), T_rating=Q_(90, "degC"), T_ambient=Q_(40, "degC"), n_ccc=6,
                               termination_ampacity=Q_(230, "A"))
     assert r["ampacity"].m == pytest.approx(260 * 0.9129 * 0.8, rel=1e-3) and r["governs"] == "derated"
-    r = am.corrected_ampacity(Q_(260, "A"), T_rating=90, T_ambient=30, n_ccc=3,
+    r = am.corrected_ampacity(Q_(260, "A"), T_rating=Q_(90, "degC"), T_ambient=Q_(30, "degC"), n_ccc=3,
                               termination_ampacity=Q_(230, "A"))
     assert r["ampacity"].m == 230 and r["governs"] == "termination"
 

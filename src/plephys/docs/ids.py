@@ -24,8 +24,8 @@ _STD = [
     (r"\b(TM|EM|ETL|ER|EP)[\s_-]+(\d{1,4}-\d{1,4}-\d{1,4})\b", lambda g: f"{g[0]} {g[1]}", "USACE"),
     (r"\b(\d{1,2})[\s_]*CFR[\s_]*(?:Part[\s_]*)?(\d{1,4})(?:[._](\d{1,4}(?:-\d+)?))?",
      lambda g: f"{g[0]} CFR {g[1]}" + (f".{g[2]}" if g[2] else ""), "US Federal"),
-    (r"\bNIST[\s_-]*(?:IR|IR\s)[\s_-]*(\d{2}-\d{4}-\d{1,3})", lambda g: f"NIST IR {g[0]}", "NIST"),
-    (r"\bNIST[\s_-]*(?:Handbook|HB)[\s_-]*(\d+)", lambda g: f"NIST Handbook {g[0]}", "NIST"),
+    (r"\bNIST[\s_.-]*IR[\s_.-]*(\d{2}-\d{4}-\d{1,3})", lambda g: f"NIST IR {g[0]}", "NIST"),
+    (r"\bNIST[\s_.-]*(?:Handbook|HB)[\s_.-]*(\d+)", lambda g: f"NIST Handbook {g[0]}", "NIST"),
     (r"\bASCE(?:/SEI)?[\s_-]*(\d{1,2})[\s_-](\d{2})\b", lambda g: f"ASCE/SEI {g[0]}-{g[1]}", "ASCE"),
     (r"\bACI[\s_-]*(\d{3}(?:\.\d)?R?)[\s_-](\d{2})\b", lambda g: f"ACI {g[0]}-{g[1]}", "ACI"),
     (r"\bAISC[\s_-]*(\d{3})[\s_-](\d{2})\b", lambda g: f"AISC {g[0]}-{g[1]}", "AISC"),
@@ -153,6 +153,20 @@ def find_refs(text: str, known: set[str] | None = None) -> list[DocRef]:
             refs.append(r)
             spans.append((r.start, r.end))
     return sorted(refs, key=lambda r: r.start)
+
+
+# a reference that names the PARENT of the document being described, not the document itself:
+# 'Annual Supplement to NIST Handbook 135', 'Commentary on ASCE/SEI 7-22', 'Errata to UFC 3-301-01'
+_PARENT_CTX = re.compile(
+    r"\b(?:supplement|supplementary\s+(?:data|tables?)|addendum|annex|appendix|errata|erratum|corrigendum|"
+    r"commentary|companion|(?:user'?s?\s+|design\s+)?guide|data\s+tables?|interpretation)"
+    r"\s+(?:to|for|of|on)\s+(?:the\s+)?$", re.I)
+
+
+def is_parent_ref(text: str, start: int) -> bool:
+    """True if the reference starting at ``start`` is introduced as the parent of another document
+    ('Annual Supplement to NIST Handbook 135'): the text is about a companion of that document."""
+    return bool(_PARENT_CTX.search((text or "")[max(0, start - 60):start]))
 
 
 # ----------------------------------------------------------------------------- file-name parse

@@ -69,3 +69,12 @@ Hidden set: S 6, C 9, E 18, M 23 — so weight electrical and mechanical.
   family heading in the CLI report, and NIST IR -39 says superseded_by "NIST Handbook 135" instead of
   the 2025 data release. Statuses are right; family grouping / successor naming need a fix.
   Not handled: OCR, cell-level clauses in long tables, values written in words.
+
+### Status after round 2 (2026-12-05)
+- Done: units strictness (civil/geo/mech/elec reject bare dimensional numbers; `units.require`/`@strict`);
+  ASCE 7-22 drift/Kz checked vs published examples (no formula changes; Kzt params and lu>=20 ft floor
+  still UNVERIFIED vs 7-22 text; windward `cap_at_hc` option); ACI 318-19 spread footing
+  (`struct.concrete`); docs-currency parent-ref/successor fixes + 7 sweep-found grouping fixes; OCR
+  fallback (rapidocr, `ocr` extra; drops spaces in all-caps lines).
+- Open: footings with moment/eccentricity, pile caps, Ktr rule for fy>=80 ksi; geo angles still accept
+  bare degrees; compaction moisture now rejects bare 0.6-2.0 as ambiguous.

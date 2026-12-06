@@ -7,6 +7,13 @@ Edition differences handled (``edition="7-16"`` or ``"7-22"``):
     7-16  Kz = 2.01 (z/zg)^(2/alpha); alpha/zg = B 7.0/1200 ft, C 9.5/900 ft, D 11.5/700 ft
     7-22  Kz = 2.41 (z/zg)^(2/alpha); alpha/zg = B 7.5/3280 ft, C 9.8/2460 ft, D 11.5/1935 ft
   z is not taken less than 15 ft (both).  The two editions agree to ~1 % below 100 ft.
+  Verified (7-22): constants match the 7-22 values reproduced by Rough Logic's 7-22 Kz tool,
+  and the formula reproduces the ASCE 7-22 Table 26.10-1 revisions shown (old -> new) in ICC
+  "Demystifying Loads: 2024 IBC and ASCE/SEI 7-22", Part 2 slides (Kz table, e.g. B 100 ft
+  0.99 -> 0.95, B 500 ft 1.56 -> 1.46, C 500 ft 1.77 -> 1.74, D unchanged) to 0.01, and the
+  SEAOG 2025 "ASCE 7-22 wind changes" summary (small B/C reduction, D unchanged, tall-structure
+  Kz up to +20 %).  7-22 Table 26.10-1 keeps the footnote "use 0.70 in Chapter 28, Exposure B,
+  when z < 30 ft" (pass z_min = 30 ft for that case).
 * Directionality factor Kd:
     7-16  inside the velocity pressure: qz = 0.00256 Kz Kzt Kd Ke V^2   (Eq 26.10-1)
     7-22  outside it: qz = 0.00256 Kz Kzt Ke V^2 (Eq 26.10-1), and Kd multiplies the pressure
@@ -14,7 +21,12 @@ Edition differences handled (``edition="7-16"`` or ``"7-22"``):
   Using the 7-16 qz with a 7-22 pressure equation double-counts Kd; every function here takes
   ``edition`` so the factor is applied exactly once.
 * Ke = exp(-0.0000362 zg) (zg ground elevation, ft) - Table 26.9-1 note, both editions.
-* Kzt = (1 + K1 K2 K3)^2 (Eq 26.8-1) with Fig 26.8-1 parameters (same in both).
+* Kzt = (1 + K1 K2 K3)^2 (Eq 26.8-1) with Fig 26.8-1 parameters.  Verified against the
+  ASCE 7-10/7-16 Fig 26.8-1 tabulated K1/K2/K3 (exposure C).  7-22 changed 26.8.1
+  applicability (conditions 1 and 2, "isolated and unobstructed" and "protrudes above upwind
+  terrain by 2x", removed: Kzt now applies even with upwind features of similar height) per
+  the SEAOG 2025 and ICC 2024 7-22 change summaries; neither reports a change to the Eq 26.8-1
+  form or the Fig 26.8-1 parameters, but those values are UNVERIFIED vs ASCE 7-22 text.
 
 Pressure coefficient tables that change with edition (GCp roof zones, GCpf) are passed in by
 the caller. Units: V mph (or any speed), heights ft, pressures psf.
@@ -104,11 +116,13 @@ def kzt(shape: str, H, Lh, x, z, exposure: str, upwind: bool | None = None) -> d
     upwind: True if the site is upwind of the crest (x measured upwind); defaults to x<0 meaning
     upwind (signed x).  If H/Lh > 0.5 use H/Lh = 0.5 for K1 and Lh = 2H for K2, K3 (Fig note 2).
     K1 = coef (H/Lh); K2 = 1 - |x|/(mu Lh) >= 0; K3 = exp(-gamma z / Lh).
-    NOTE: this is the ASCE 7-16 Fig 26.8-1 procedure (also 7-05/7-10).  ASCE 7-22 revised the
-    topographic provisions (sec. 26.8); for a 7-22 project use the Kzt the project's topographic
-    study / criteria gives.
-    The applicability conditions of 26.8.1 (H/Lh >= 0.2, H >= 15 ft C/D or 60 ft B, unobstructed
-    upwind) are reported in ``applies`` but not enforced.
+    This is the Fig 26.8-1 procedure of ASCE 7-05/7-10/7-16 (checked against the 7-10
+    Fig 26.8-1 table).  ASCE 7-22: the published change summaries (SEAOG 2025, ICC 2024) report
+    only the 26.8.1 applicability change (isolation / 2x-protrusion conditions removed); the
+    Fig 26.8-1 parameters are UNVERIFIED vs ASCE 7-22 text.
+    ``applies`` reports the H/Lh >= 0.2 and H >= 15 ft (C/D) / 60 ft (B) conditions (present
+    in both editions); the 7-16 isolation/unobstructed conditions are the caller's check and do
+    not exist in 7-22.  Nothing is enforced.
     """
     if shape not in _K1_COEF:
         raise ValueError("shape must be 'ridge', 'escarpment' or 'hill'")

@@ -6,6 +6,11 @@ hydraulic uplift (blow-in) of the excavation base, and dewatering flow / drawdow
 Conventions: depth z downward from the top of the retained ground (ft); lateral pressures
 positive toward the excavation on the retained side; per unit length of wall (lbf/ft, lbf-ft/ft)
 unless stated. Effective-stress earth pressure + pore pressure are kept separate.
+Inputs: lengths, stresses, unit weights, forces, conductivities and flows must carry units (bare
+numbers raise UnitsError; a bare 0 is accepted). Angles (phi, delta, beta, inclination) may be
+bare numbers in DEGREES. Earth-pressure coefficients, OCR, FS are plain floats. Pressure
+CALLABLES (rankine_side_fn output, p_back/p_front, support_loads pressure) are float kernels:
+z in ft -> psf; build them with rankine_side_fn so the units are fixed.
 
 References
 - Das, Principles of Foundation Engineering (PFE) 7th ed.: Ch. 7 (Rankine Eq. 7.20/7.22, Coulomb
@@ -26,8 +31,8 @@ from typing import Callable, Sequence
 
 import numpy as np
 
-from ..units import Q_, q
-from ._common import GAMMA_W_PCF, deg, ft, lbf, psf, uw
+from ..units import Q_, mag, q, require, strict
+from ._common import GAMMA_W_PCF, UW, check_layers, deg, ft, lbf, psf, uw
 
 # --------------------------------------------------------------------------------------------
 # coefficients
@@ -88,6 +93,7 @@ def k0(phi, OCR=1.0) -> float:
 # --------------------------------------------------------------------------------------------
 
 
+@strict(water_depth="ft", surcharge="psf")
 def pressure_profile(layers, side="active", water_depth=None, surcharge=0.0, n=400,
                      tension_cutoff=True, K=None):
     """Lateral pressure profile on a vertical wall with level ground, layered soil, water table.
@@ -100,6 +106,7 @@ def pressure_profile(layers, side="active", water_depth=None, surcharge=0.0, n=4
     Negative active effective pressure (tension zone) is set to 0 when tension_cutoff.
     Returns arrays (ft, psf) evaluated on both sides of every layer boundary and the water table,
     plus the resultant force and its depth (exact for the piecewise-linear profile)."""
+    layers = check_layers(layers)
     qs = psf(surcharge)
     tops, Ls = [], []
     zc = 0.0
@@ -170,6 +177,7 @@ def pressure_profile(layers, side="active", water_depth=None, surcharge=0.0, n=4
 # --------------------------------------------------------------------------------------------
 
 
+@strict(q0="psf", a="ft", b="ft", z="ft")
 def strip_surcharge_pressure(q0, a, b, z) -> "Q_":
     """Lateral pressure on a RIGID wall from a strip surcharge q of width b starting a distance a
     from the wall (Boussinesq doubled for a rigid wall; Das PFE Eq. 7.37 form):
@@ -184,6 +192,7 @@ def strip_surcharge_pressure(q0, a, b, z) -> "Q_":
     return Q_(2 * qq / math.pi * (be - math.sin(be) * math.cos(2 * al)), "psf")
 
 
+@strict(q0="psf", a="ft", b="ft", H="ft")
 def strip_surcharge_force(q0, a, b, H) -> dict:
     """Total lateral force over wall height H from the strip surcharge (Das PFE Eq. 7.38, Jarquio
     1981): P = q/90deg [H (theta2 - theta1)], theta1 = atan(a/H), theta2 = atan((a+b)/H) in
@@ -197,6 +206,7 @@ def strip_surcharge_force(q0, a, b, H) -> dict:
     return {"P": Q_(Pf, "lbf/ft"), "z_bar_above_base": Q_(zbar, "ft")}
 
 
+@strict(QL="lbf/ft", x="ft", z="ft", H="ft")
 def line_load_pressure(QL, x, z, H) -> "Q_":
     """Lateral pressure on a rigid wall of height H from a line load QL (force/length) parallel to
     the wall at distance x (Terzaghi 1954; NAVFAC DM7.2 Fig. 7-11):
@@ -211,6 +221,7 @@ def line_load_pressure(QL, x, z, H) -> "Q_":
     return Q_(s, "psf")
 
 
+@strict(QL="lbf/ft", x="ft", H="ft")
 def line_load_force(QL, x, H) -> dict:
     """Resultant of line_load_pressure: m <= 0.4: P = 0.55 QL at 0.60 H below top;
     m > 0.4: P = 0.64 QL / (m^2 + 1) (NAVFAC DM7.2 Fig. 7-11)."""
@@ -219,6 +230,7 @@ def line_load_force(QL, x, H) -> dict:
     return {"P": Q_(P, "lbf/ft"), "m": m}
 
 
+@strict(Qp="lbf", x="ft", z="ft", H="ft")
 def point_load_pressure(Qp, x, z, H) -> "Q_":
     """Lateral pressure on a rigid wall directly opposite a point load (NAVFAC DM7.2 Fig. 7-11):
     m <= 0.4: sigma = 0.28 Q n^2 / (H^2 (0.16 + n^2)^3);
@@ -237,6 +249,7 @@ def point_load_pressure(Qp, x, z, H) -> "Q_":
 # --------------------------------------------------------------------------------------------
 
 
+@strict(H="ft", gamma=UW, su="psf")
 def peck_apparent_pressure(H, gamma, soil="sand", phi=None, su=None, m=1.0, k_stiff=0.3) -> dict:
     """Peck (1969) apparent earth-pressure envelopes for braced cuts (Das PFE Sec. 10.2):
       sand        : p = 0.65 Ka gamma H, uniform over H.
@@ -244,7 +257,7 @@ def peck_apparent_pressure(H, gamma, soil="sand", phi=None, su=None, m=1.0, k_st
                     0 at top -> p at 0.25H, uniform to H.
       stiff clay  : (gamma H / su <= 4) p = k gamma H, k = 0.2-0.4; 0 -> p at 0.25H, uniform to
                     0.75H, -> 0 at H.
-    Returns p, the shape breakpoints and the total load per ft."""
+    Returns p, the shape breakpoints ('points', floats in ft and psf) and the total load per ft."""
     HH, g = ft(H), uw(gamma)
     if soil == "sand":
         Ka = rankine_ka(phi)
@@ -268,6 +281,7 @@ def peck_apparent_pressure(H, gamma, soil="sand", phi=None, su=None, m=1.0, k_st
     return {"p": Q_(p, "psf"), "points": pts, "P_total": Q_(tot, "lbf/ft"), "soil": soil}
 
 
+@strict(P_total="lbf/ft", H="ft", H1="ft", Hn1="ft")
 def fhwa_trapezoid(P_total, H, H1, Hn1) -> dict:
     """FHWA GEC 4 (Fig. 27) trapezoidal apparent pressure for anchored/braced walls:
     p = P_total / (H - H1/3 - Hn1/3), rising linearly from 0 at the top to p at 2/3 H1 and
@@ -281,15 +295,26 @@ def fhwa_trapezoid(P_total, H, H1, Hn1) -> dict:
 
 
 def _piecewise(points):
-    zs = [float(a) for a, _ in points]
-    ps = [float(b) for _, b in points]
+    """Breakpoints [(z, p)] with units -> float kernel z_ft -> psf. An envelope dict returned by
+    peck_apparent_pressure / fhwa_trapezoid is accepted as is (its 'points' are ft, psf)."""
+    if isinstance(points, dict):
+        pts = [(float(a), float(b)) for a, b in points["points"]]
+    else:
+        pts = [(mag(require(a, "ft", f"pressure[{i}][0]", allow_none=False), "ft"),
+                mag(require(b, "psf", f"pressure[{i}][1]", allow_none=False), "psf"))
+               for i, (a, b) in enumerate(points)]
+    zs = [a for a, _ in pts]
+    ps = [b for _, b in pts]
     return lambda z: float(np.interp(z, zs, ps, left=0.0, right=0.0))
 
 
+@strict(support_depths="ft", H="ft")
 def support_loads(pressure, support_depths, H, method="hinge", n=4000) -> dict:
     """Strut/anchor loads (horizontal, per ft) from an apparent pressure diagram.
 
-    pressure: callable z_ft -> psf, or a list of (z_ft, psf) breakpoints (linear between).
+    pressure: callable z_ft (float) -> psf (float); or a list of (z, p) breakpoints WITH UNITS
+    (e.g. [("0 ft", "0 psf"), ("4 ft", "800 psf"), ...], linear between); or the dict returned by
+    peck_apparent_pressure / fhwa_trapezoid (whose 'points' are floats in ft, psf).
     method 'hinge' (FHWA GEC 4 hinge method): the wall is a cantilever above the top support,
     simply supported between supports, and the lowest span spans to a hinge at the excavation base
     (reaction R_base). method 'tributary': each support takes the load from the midpoint above to
@@ -350,13 +375,15 @@ def support_loads(pressure, support_depths, H, method="hinge", n=4000) -> dict:
 # --------------------------------------------------------------------------------------------
 
 
+@strict(water_depth="ft", surcharge="psf", z_offset="ft")
 def rankine_side_fn(layers, water_depth=None, surcharge=0.0, side="active", z_offset=0.0):
     """Callable z_ft (measured from the TOP OF WALL) -> lateral pressure (effective + water, psf)
     for one side of a wall, ground surface at depth z_offset (e.g. the dredge line for the
     excavation side). Zero above the ground surface; the last layer extends indefinitely."""
+    layers = check_layers(layers)
     qs = psf(surcharge)
     zw = math.inf if water_depth is None else ft(water_depth)
-    off = ft(z_offset) if hasattr(z_offset, "units") else float(z_offset)
+    off = ft(z_offset)
     Ls, zc = [], 0.0
     for L in layers:
         t = ft(L["thickness"]) if L.get("thickness") is not None else math.inf
@@ -407,6 +434,7 @@ def _integrals(fn, a, b, zr, brk=()):
     return F, M
 
 
+@strict(H="ft", z_anchor="ft", D_max="ft", breaks="ft")
 def anchored_free_earth(p_back, p_front, H, z_anchor, FS_passive=1.0, D_max=None,
                         breaks=()) -> dict:
     """Anchored (single-level) sheet pile by the FREE-EARTH SUPPORT method, generic numeric.
@@ -453,6 +481,7 @@ def anchored_free_earth(p_back, p_front, H, z_anchor, FS_passive=1.0, D_max=None
             "z_M_max": Q_(z0, "ft"), "FS_passive": fs, "method": "free-earth support (numeric)"}
 
 
+@strict(H="ft", D_max="ft", breaks="ft")
 def cantilever_embedment(p_back_active, p_front_passive, H, p_back_passive=None,
                          p_front_active=None, FS_passive=1.0, method="full", D_max=None,
                          breaks=()) -> dict:
@@ -536,6 +565,7 @@ def cantilever_embedment(p_back_active, p_front_passive, H, p_back_passive=None,
     return out
 
 
+@strict(L1="ft", L2="ft", gamma=UW, gamma_sat=UW)
 def das_cantilever_sand(L1, L2, gamma, gamma_sat, phi) -> dict:
     """Closed-form cantilever sheet pile in granular soil, water table at L1 below the top on both
     sides, dredge at L1 + L2 (Das PFE 7th ed. Eqs. 9.6-9.16, no FS on Kp):
@@ -568,6 +598,7 @@ def das_cantilever_sand(L1, L2, gamma, gamma_sat, phi) -> dict:
             "M_max": Q_(Mmax, "lbf*ft/ft").to("kip*ft/ft"), "z_M_max_below_dredge": Q_(L3 + zp, "ft")}
 
 
+@strict(L1="ft", L2="ft", l1="ft", gamma=UW, gamma_sat=UW)
 def das_anchored_sand(L1, L2, l1, gamma, gamma_sat, phi) -> dict:
     """Closed-form anchored sheet pile, free-earth support, granular soil (Das PFE 7th Eqs.
     9.29-9.33): water at L1 both sides, dredge at L1+L2, anchor at l1 below the top (l2 = L1 - l1):
@@ -601,6 +632,8 @@ STRAND_06_AREA_IN2 = 0.217   # ASTM A416 0.6-in 7-wire strand nominal area
 STRAND_06_FPU_KSI = 270.0    # Grade 270 -> 58.6 kip minimum breaking strength
 
 
+@strict(T_h="lbf/ft", spacing="ft", H="ft", z_anchor="ft", tau_bond="psf", d_hole="ft",
+        Q_transfer="lbf/ft", strand_area="in**2", fpu="psi", min_unbonded="ft", min_bond="ft")
 def tieback_design(T_h, spacing, inclination, H, z_anchor, phi, tau_bond=None, d_hole=None,
                    Q_transfer=None, FS_bond=2.0, n_strands=None, strand_area="0.217 in**2",
                    fpu="270 ksi", test_factor=1.33, min_unbonded="15 ft",
@@ -652,6 +685,7 @@ def tieback_design(T_h, spacing, inclination, H, z_anchor, phi, tau_bond=None, d
 # --------------------------------------------------------------------------------------------
 
 
+@strict(H="ft", B="ft", su="psf", gamma=UW, surcharge="psf", D_hard="ft")
 def basal_heave_terzaghi(H, B, su, gamma, surcharge=0.0, D_hard=None) -> dict:
     """Terzaghi (1943) bottom heave of a braced cut in clay (Das PFE Eq. 10.39):
     FS = 5.7 su B1 / ((gamma H + q) B1 - su H), B1 = 0.7 B, or D (depth to a hard stratum below
@@ -665,6 +699,7 @@ def basal_heave_terzaghi(H, B, su, gamma, surcharge=0.0, D_hard=None) -> dict:
     return {"FS": FS, "B1": Q_(B1, "ft"), "method": "Terzaghi (1943)"}
 
 
+@strict(H="ft", B="ft", su="psf", gamma=UW, L="ft", surcharge="psf")
 def basal_heave_bjerrum_eide(H, B, su, gamma, L=None, surcharge=0.0) -> dict:
     """Bjerrum & Eide (1956): FS = su Nc / (gamma H + q), Nc from Skempton (1951):
     Nc = 5 (1 + 0.2 min(H/B, 2.5)) (1 + 0.2 B/L)  (strip 5.0 -> 7.5; square 6.0 -> 9.0)."""
@@ -674,6 +709,8 @@ def basal_heave_bjerrum_eide(H, B, su, gamma, L=None, surcharge=0.0) -> dict:
     return {"FS": s * Nc / (g * HH + qq), "Nc": Nc, "method": "Bjerrum-Eide (1956), Skempton Nc"}
 
 
+@strict(head_elev="ft", plug_bottom_elev="ft", plug_top_elev="ft",
+        water_in_excavation_elev="ft")
 def hydraulic_uplift(plug_layers, head_elev, plug_bottom_elev, plug_top_elev=None,
                      water_in_excavation_elev=None, FS_required=None) -> dict:
     """Uplift (blow-in / basal hydraulic failure) of the soil plug between the excavation base and
@@ -681,6 +718,9 @@ def hydraulic_uplift(plug_layers, head_elev, plug_bottom_elev, plug_top_elev=Non
     u_base = gamma_w (head_elev - plug_bottom_elev) (minus water standing in the excavation,
     which adds weight gamma_w (water elev - plug top)). plug_layers: [(thickness, gamma_total)].
     Returns FS, the head that gives FS_required and the drawdown of the aquifer needed."""
+    plug_layers = [(require(t, "ft", f"plug_layers[{i}] thickness", allow_none=False),
+                    require(g, UW, f"plug_layers[{i}] gamma", allow_none=False))
+                   for i, (t, g) in enumerate(plug_layers)]
     W = sum(ft(t) * uw(g) for t, g in plug_layers)
     T = sum(ft(t) for t, _ in plug_layers)
     zb = ft(plug_bottom_elev)
@@ -702,6 +742,7 @@ def hydraulic_uplift(plug_layers, head_elev, plug_bottom_elev, plug_top_elev=Non
 # --------------------------------------------------------------------------------------------
 
 
+@strict(drawdown="ft", k="ft/s")
 def sichardt_radius(drawdown, k) -> "Q_":
     """Sichardt radius of influence R = 3000 s sqrt(k)  (R, s in m; k in m/s). Empirical."""
     s = float(q(drawdown).to("m").magnitude)
@@ -709,12 +750,14 @@ def sichardt_radius(drawdown, k) -> "Q_":
     return Q_(3000 * s * math.sqrt(kk), "m").to("ft")
 
 
+@strict(drawdown="ft", k="ft/s", H="ft")
 def kusakin_radius(drawdown, k, H) -> "Q_":
     """Kusakin R = 575 s sqrt(H k) (R, s, H in m; k in m/s) for unconfined aquifers."""
     s, kk, HH = float(q(drawdown).to("m").magnitude), float(q(k).to("m/s").magnitude), float(q(H).to("m").magnitude)
     return Q_(575 * s * math.sqrt(HH * kk), "m").to("ft")
 
 
+@strict(k="ft/s", H="ft", h_w="ft", R="ft", r_w="ft")
 def well_flow_unconfined(k, H, h_w, R, r_w) -> "Q_":
     """Dupuit-Thiem fully penetrating well, unconfined: Q = pi k (H^2 - h_w^2) / ln(R/r_w);
     H, h_w = saturated thickness before / at the well (above the aquifer base)."""
@@ -722,28 +765,34 @@ def well_flow_unconfined(k, H, h_w, R, r_w) -> "Q_":
     return Qv.to("gpm")
 
 
+@strict(k="ft/s", b="ft", s_w="ft", R="ft", r_w="ft")
 def well_flow_confined(k, b, s_w, R, r_w) -> "Q_":
     """Thiem confined aquifer: Q = 2 pi k b s_w / ln(R/r_w) (s_w = drawdown at the well)."""
     Qv = 2 * math.pi * q(k) * q(b) * q(s_w) / math.log(float((q(R) / q(r_w)).to("")))
     return Qv.to("gpm")
 
 
+@strict(a="ft", b="ft")
 def equivalent_well_radius(a, b) -> "Q_":
     """Equivalent radius of a rectangular excavation a x b: r_e = sqrt(a b / pi) (Powers 2007)."""
     return (q(a) * q(b) / math.pi) ** 0.5
 
 
+@strict(k="ft/s", point="ft", R="ft", H="ft", b="ft")
 def drawdown_multiwell(k, wells, point, R, H=None, b=None) -> "Q_":
-    """Drawdown at `point` (x, y ft) from wells [(x, y, Q)] by superposition of Thiem solutions:
+    """Drawdown at `point` (x, y) from wells [(x, y, Q)] (coordinates are lengths and Q a flow,
+    all with units) by superposition of Thiem solutions:
     confined (give aquifer thickness b): s = sum Q_i ln(R/r_i) / (2 pi k b);
     unconfined (give saturated thickness H): H^2 - h^2 = sum Q_i ln(R/r_i) / (pi k)."""
     kk = float(q(k).to("ft/day").magnitude)
     RR = ft(R)
-    x0, y0 = point
+    x0, y0 = (ft(v) for v in point)
     if (H is None) == (b is None):
         raise ValueError("give H (unconfined) or b (confined)")
     acc = 0.0
-    for x, y, Qw in wells:
+    for i, (x, y, Qw) in enumerate(wells):
+        x, y = (ft(require(v, "ft", f"wells[{i}] coordinate", allow_none=False)) for v in (x, y))
+        Qw = require(Qw, "ft**3/s", f"wells[{i}] Q", allow_none=False)
         r = max(math.hypot(x - x0, y - y0), 1e-6)
         if r < RR:
             acc += float(q(Qw).to("ft**3/day").magnitude) * math.log(RR / r)
@@ -756,6 +805,7 @@ def drawdown_multiwell(k, wells, point, R, H=None, b=None) -> "Q_":
     return Q_(HH - math.sqrt(h2), "ft")
 
 
+@strict(z="ft", wt_initial="ft", wt_final="ft")
 def drawdown_stress_increase(z, wt_initial, wt_final) -> "Q_":
     """Increase in vertical effective stress at depth z when the phreatic surface is lowered from
     wt_initial to wt_final (depths), soil staying saturated (capillary) above the new table --

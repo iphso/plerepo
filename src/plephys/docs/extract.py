@@ -3,8 +3,12 @@
 Every reader returns a :class:`DocText` with the plain text, the text of each page (or sheet),
 every table as a list of rows of strings, and *flags* the agent must see before trusting the text:
 
-- ``scanned_pages``: PDF pages with (almost) no extractable text but with images. Read those
-  by vision / OCR; the inventory never guesses their content.
+- ``scanned_pages``: PDF pages with (almost) no extractable text but with images.
+- ``ocr_pages`` / ``ocr``: pages whose text was produced by OCR (scanned PDF pages, and png / jpg /
+  tif images), with the engine and its mean confidence. OCR text is *lower confidence*: digits and
+  revision letters can be misread, so a value read from it must be checked against the image.
+  OCR runs only when an engine is installed (``pip install plephys[ocr]`` -> RapidOCR on
+  onnxruntime, CPU only; else a ``tesseract`` binary on PATH). Set ``PLEPHYS_OCR=0`` to turn it off.
 - ``watermarks``: status words stamped across pages (CANCELLED, SUPERSEDED, VOID, DRAFT, ...).
   Detected three ways: a stand-alone status line repeated on the pages, large-font spans, and
   large single-letter spans that are an anagram of the status word (a watermark "drawn letter by
@@ -22,7 +26,11 @@ import email.policy
 import html
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
@@ -48,6 +56,8 @@ class DocText:
     tables: list[list[list[str]]] = field(default_factory=list)
     meta: dict = field(default_factory=dict)
     scanned_pages: list[int] = field(default_factory=list)
+    ocr_pages: list[int] = field(default_factory=list)   # 1-based pages whose text came from OCR
+    ocr: dict = field(default_factory=dict)              # {'engine':, 'mean_confidence':, 'pages_skipped':}
     watermarks: list[str] = field(default_factory=list)
     error: str | None = None
 
@@ -55,12 +65,161 @@ class DocText:
     def first_page(self) -> str:
         return self.pages[0] if self.pages else self.text[:4000]
 
+    @property
+    def provenance(self) -> str:
+        """'text' (text layer / native format), 'ocr' (all text from OCR) or 'mixed'."""
+        if not self.ocr_pages:
+            return "text"
+        return "ocr" if len(self.ocr_pages) >= len(self.pages) else "mixed"
+
+    def page_is_ocr(self, page: int) -> bool:
+        return page in self.ocr_pages
+
 
 def _clean(s) -> str:
     if s is None:
         return ""
     s = str(s)
     return s.replace(" ", " ").replace("‑", "-").replace("‐", "-")
+
+
+# ----------------------------------------------------------------------------------------- OCR
+OCR_MARK = "[OCR]"          # first line of every OCR'd page: provenance travels with the text
+_OCR_ENGINE = None          # cached (name, callable) or ("", None)
+OCR_DPI = 200
+OCR_MAX_PIXELS = 4200       # longest side of a rendered page (large drawings are scaled down)
+OCR_MAX_PAGES = 40          # per document; the rest are listed in DocText.ocr['pages_skipped']
+
+
+def _rapidocr():
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+    except Exception:
+        try:
+            from rapidocr import RapidOCR  # type: ignore
+        except Exception:
+            return None
+    eng = RapidOCR()
+
+    def run(png: bytes):
+        try:
+            res = eng(png, return_word_box=True)
+        except TypeError:   # older RapidOCR without per-character boxes
+            res = eng(png)
+        res = res[0] if isinstance(res, tuple) else res
+        out = []
+        for item in (res or []):
+            box, txt, conf = item[0], str(item[1]), float(item[2])
+            if len(item) > 3:
+                txt = _respace(txt, item[3])
+            ys = [pt[1] for pt in box]
+            xs = [pt[0] for pt in box]
+            out.append((txt, conf, min(xs), min(ys), max(ys)))
+        return out
+    return run
+
+
+def _respace(txt: str, char_boxes) -> str:
+    """The PP-OCR recogniser often drops the spaces of an all-capitals line ('THISSHEETISSUPERSEDED').
+    For a line that came back without any space, put one back wherever the gap between two
+    character boxes is wider than 0.6 x the median character width."""
+    if " " in txt or len(txt) < 10 or not char_boxes or len(char_boxes) != len(txt):
+        return txt
+    try:
+        xs = [(min(p[0] for p in b), max(p[0] for p in b)) for b in char_boxes]
+    except Exception:
+        return txt
+    widths = sorted(b - a for a, b in xs)
+    thr = max(0.6 * widths[len(widths) // 2], 3.0)
+    out = [txt[0]]
+    for i in range(1, len(txt)):
+        if xs[i][0] - xs[i - 1][1] > thr:
+            out.append(" ")
+        out.append(txt[i])
+    # a number run into a capitalised word: 'QX-310PUMP' -> 'QX-310 PUMP'
+    return re.sub(r"(?<=\d)(?=[A-Z]{3,})", " ", "".join(out))
+
+
+def _tesseract():
+    exe = shutil.which("tesseract")
+    if not exe:
+        return None
+
+    def run(png: bytes):
+        with tempfile.NamedTemporaryFile(suffix=".png") as f:
+            f.write(png)
+            f.flush()
+            tsv = subprocess.run([exe, f.name, "-", "tsv"], capture_output=True, text=True, timeout=120).stdout
+        words: dict = {}
+        for ln in tsv.splitlines()[1:]:
+            c = ln.split("\t")
+            if len(c) < 12 or not c[11].strip() or float(c[10]) < 0:
+                continue
+            key = (c[2], c[3], c[4])     # block, paragraph, line
+            x, y, h = float(c[6]), float(c[7]), float(c[9])
+            w = words.setdefault(key, [[], [], x, y, y + h])
+            w[0].append(c[11])
+            w[1].append(float(c[10]) / 100.0)
+            w[2], w[3], w[4] = min(w[2], x), min(w[3], y), max(w[4], y + h)
+        return [(" ".join(t), sum(cf) / len(cf), x, y0, y1) for t, cf, x, y0, y1 in words.values()]
+    return run
+
+
+def ocr_engine():
+    """(name, run) of the first available OCR engine, or ('', None). ``run(png_bytes)`` returns
+    [(text, confidence 0..1, x, y_top, y_bottom)] in pixels."""
+    global _OCR_ENGINE
+    if os.environ.get("PLEPHYS_OCR", "1").strip().lower() in ("0", "off", "false", "no"):
+        return "", None
+    if _OCR_ENGINE is None:
+        _OCR_ENGINE = ("", None)
+        for name, make in (("rapidocr", _rapidocr), ("tesseract", _tesseract)):
+            try:
+                fn = make()
+            except Exception:
+                fn = None
+            if fn is not None:
+                _OCR_ENGINE = (name, fn)
+                break
+    return _OCR_ENGINE
+
+
+def _ocr_lines(items, px_per_pt: float) -> tuple[str, list[tuple[str, float]], list[float]]:
+    """Assemble OCR boxes into reading-order lines. Returns (text, spans as (text, size in pt),
+    confidences)."""
+    items = sorted(items, key=lambda it: ((it[3] + it[4]) / 2, it[2]))
+    lines: list[list] = []
+    for it in items:
+        yc = (it[3] + it[4]) / 2
+        if lines:
+            last = lines[-1]
+            if abs(yc - last[0]) <= 0.5 * max(1.0, last[1]):
+                last[2].append(it)
+                continue
+        lines.append([yc, it[4] - it[3], [it]])
+    text_lines = [" ".join(t for t, *_ in sorted(ln[2], key=lambda it: it[2])) for ln in lines]
+    spans = [(t, (y1 - y0) / px_per_pt) for t, _, _, y0, y1 in items]
+    return "\n".join(text_lines), spans, [c for _, c, *_ in items]
+
+
+def ocr_png(png: bytes, dpi: float = OCR_DPI) -> tuple[str, list[tuple[str, float]], list[float]] | None:
+    """OCR one rendered page / image. None when no engine is available."""
+    name, run = ocr_engine()
+    if run is None:
+        return None
+    return _ocr_lines(run(png), dpi / 72.0)
+
+
+def _ocr_finish(dt: DocText, confs: list[float], skipped: list[int]):
+    name, _ = ocr_engine()
+    dt.ocr = {"engine": name, "mean_confidence": round(sum(confs) / len(confs), 3) if confs else None,
+              "pages_skipped": skipped}
+
+
+def _render_png(pg, fitz) -> tuple[bytes, float]:
+    w_in, h_in = pg.rect.width / 72.0, pg.rect.height / 72.0
+    dpi = min(OCR_DPI, OCR_MAX_PIXELS / max(w_in, h_in, 1e-6))
+    return pg.get_pixmap(dpi=int(dpi)).tobytes("png"), int(dpi)
 
 
 # ----------------------------------------------------------------------------------------- PDF
@@ -109,7 +268,7 @@ def _watermark_hits(page_spans: list[list[tuple[str, float]]], page_texts: list[
 
 
 def read_pdf(path: Path, tables: bool | str = "auto", max_table_pages: int = 30,
-             span_pages: int = 12) -> DocText:
+             span_pages: int = 12, ocr: bool = True) -> DocText:
     """``tables='auto'``: pdfplumber tables from every page of short PDFs (<= 12 pages) and from
     the first 3 pages of long ones (transmittal / register tables live there; long standards
     would cost seconds per page). ``tables=True`` forces ``max_table_pages``."""
@@ -150,6 +309,27 @@ def read_pdf(path: Path, tables: bool | str = "auto", max_table_pages: int = 30,
                     dt.scanned_pages.append(i + 1)
         except Exception as e:  # corrupt pdf
             dt.error = f"pymupdf: {e}"
+    if ocr and dt.scanned_pages and fitz is not None and ocr_engine()[1] is not None:
+        try:
+            doc = fitz.open(str(path))
+            confs, skipped = [], []
+            for pno in dt.scanned_pages:
+                if len(dt.ocr_pages) >= OCR_MAX_PAGES:
+                    skipped.append(pno)
+                    continue
+                png, dpi = _render_png(doc[pno - 1], fitz)
+                got = ocr_png(png, dpi)
+                if not got or not got[0].strip():
+                    continue
+                txt, spans, cf = got
+                dt.pages[pno - 1] = f"{OCR_MARK}\n{txt}"
+                if pno - 1 < len(page_spans):
+                    page_spans[pno - 1] = spans
+                dt.ocr_pages.append(pno)
+                confs.extend(cf)
+            _ocr_finish(dt, confs, skipped)
+        except Exception as e:
+            dt.ocr = {"error": f"{type(e).__name__}: {e}"}
     if not dt.pages:
         try:
             import pdfplumber  # type: ignore
@@ -512,11 +692,52 @@ def read_text(path: Path) -> DocText:
     return dt
 
 
+def read_image(path: Path, ocr: bool = True) -> DocText:
+    """png / jpg / tif / bmp: every frame OCR'd (when an engine is installed); otherwise the image is
+    reported as a scanned page with no text."""
+    dt = DocText(str(path), "image")
+    from PIL import Image, ImageSequence  # pillow ships with pymupdf's deps / matplotlib
+    confs, skipped, page_spans = [], [], []
+    with Image.open(path) as im:
+        dpi = float((im.info.get("dpi") or (OCR_DPI, OCR_DPI))[0] or OCR_DPI)
+        dt.meta = {"size": im.size, "frames": getattr(im, "n_frames", 1)}
+        for i, frame in enumerate(ImageSequence.Iterator(im), start=1):
+            dt.scanned_pages.append(i)
+            dt.pages.append("")
+            page_spans.append([])
+            if not ocr or ocr_engine()[1] is None:
+                continue
+            if len(dt.ocr_pages) >= OCR_MAX_PAGES:
+                skipped.append(i)
+                continue
+            fr = frame.convert("RGB")
+            scale = min(1.0, OCR_MAX_PIXELS / max(fr.size))
+            if scale < 1.0:
+                fr = fr.resize((int(fr.size[0] * scale), int(fr.size[1] * scale)))
+            buf = io.BytesIO()
+            fr.save(buf, "PNG")
+            got = ocr_png(buf.getvalue(), dpi * scale)
+            if not got or not got[0].strip():
+                continue
+            dt.pages[-1] = f"{OCR_MARK}\n{got[0]}"
+            page_spans[-1] = got[1]
+            dt.ocr_pages.append(i)
+            confs.extend(got[2])
+    if dt.ocr_pages or skipped:
+        _ocr_finish(dt, confs, skipped)
+    dt.text = "\n".join(dt.pages)
+    dt.watermarks = _watermark_hits(page_spans, dt.pages)
+    return dt
+
+
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}   # not web assets (.webp/.gif)
+
 READERS = {
     ".pdf": read_pdf, ".docx": read_docx, ".docm": read_docx, ".xlsx": read_xlsx, ".xlsm": read_xlsx,
     ".xls": read_xls, ".csv": read_csv, ".tsv": read_csv, ".eml": read_eml, ".msg": read_msg,
     ".xml": read_xml, ".sec": read_xml, ".htm": read_xml, ".html": read_xml, ".dxf": read_dxf,
     ".ifc": read_ifc, ".json": read_text,
+    **{s: read_image for s in IMAGE_SUFFIXES},
 }
 
 
@@ -527,7 +748,11 @@ def extract(path, **kw) -> DocText:
     if suf in READERS:
         fn = READERS[suf]
         try:
-            return fn(p, **kw) if fn is read_pdf else fn(p)
+            if fn is read_pdf:
+                return fn(p, **kw)
+            if fn is read_image:
+                return fn(p, ocr=kw.get("ocr", True))
+            return fn(p)
         except Exception as e:  # never kill a folder walk
             return DocText(str(p), suf.lstrip("."), error=f"{type(e).__name__}: {e}")
     if suf in TEXT_SUFFIXES or suf == "":

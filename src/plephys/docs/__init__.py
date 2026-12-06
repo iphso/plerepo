@@ -11,8 +11,9 @@ Typical use inside a task workspace::
 
 Command line: ``python -m plephys.docs inventory|currency|clauses|check|find ...`` (see ``--help``).
 
-Modules: :mod:`.extract` (pdf/docx/xlsx/xls/csv/eml/msg/xml/dxf/ifc/text readers with scanned-page
-and watermark flags), :mod:`.ids` (document-number recognition), :mod:`.revision` (revision
+Modules: :mod:`.extract` (pdf/docx/xlsx/xls/csv/eml/msg/xml/dxf/ifc/text/image readers with scanned-page
+and watermark flags; OCR of scanned pages and images, marked ``[OCR]`` / ``DocText.ocr_pages``, with the
+``ocr`` extra), :mod:`.ids` (document-number recognition), :mod:`.revision` (revision
 parsing/ordering, dates), :mod:`.inventory` (per-file identity + self-declared status),
 :mod:`.currency` (supersession evidence and resolution), :mod:`.clauses` (clause splitting,
 citation lookup, value verification), :mod:`.register` (row validation, de-duplication, I/O, search).

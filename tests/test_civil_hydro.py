@@ -254,12 +254,12 @@ def test_idf_interpolation():
     # pure power law P = 0.5 (d/5)^0.4 at T=10 -> log-log interpolation is exact
     P10 = [0.5 * (d / 5) ** 0.4 for d in (5, 10, 15, 30, 60)]
     P100 = [2 * p for p in P10]
-    idf = hd.IDF(durs, {10: P10, 100: P100})
+    idf = hd.IDF(durs, {10: Q_(P10, "inch"), 100: [Q_(p, "inch") for p in P100]})
     assert idf.depth(Q_(20, "minute"), 10).m == pytest.approx(0.5 * 4**0.4, rel=1e-12)
     assert idf.intensity(Q_(20, "minute"), 10).m == pytest.approx(0.5 * 4**0.4 * 3, rel=1e-12)
     # log-T interpolation: halfway in log between 10 and 100 -> geometric mean depth
     assert idf.depth(Q_(10, "minute"), math.sqrt(1000)).m == pytest.approx(P10[1] * math.sqrt(2), rel=1e-12)
-    lin = hd.IDF(durs, {10: P10}, method="linear")
+    lin = hd.IDF(durs, {10: Q_(P10, "inch")}, method="linear")
     assert lin.depth(Q_(20, "minute"), 10).m == pytest.approx(P10[2] + (P10[3] - P10[2]) / 3)
     with pytest.raises(ValueError):
         idf.depth(Q_(2, "minute"), 10)

@@ -37,7 +37,7 @@ def main(argv=None):
         ix = index_document(identify(ns.file))
         if not ns.citations:
             for c in ix.clauses:
-                print(f"{c.label:24s} {c.kind:12s} p{c.page}  {c.title[:80]}")
+                print(f"{c.label:24s} {c.kind:12s} p{c.page}{' OCR' if c.ocr else ''}  {c.title[:80]}")
         for cit in ns.citations:
             lr = ix.lookup(cit)
             print(f"== {cit}: found={lr.found} via {lr.method} {lr.note}")
@@ -49,7 +49,8 @@ def main(argv=None):
     elif ns.cmd == "find":
         corpus = build_corpus(ns.folder, ns.skip)
         for h in find_requirement(corpus, ns.query, ns.value):
-            print(f"{h.score:.2f} {h.document} | {h.clause} | {h.snippet[:150]}")
+            ocr = " [OCR - verify against the image]" if h.provenance == "ocr" else ""
+            print(f"{h.score:.2f} {h.document} | {h.clause}{ocr} | {h.snippet[:150]}")
     return 0
 
 

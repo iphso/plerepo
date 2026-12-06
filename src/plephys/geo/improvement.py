@@ -12,16 +12,19 @@ FHWA GEC 13 (FHWA-NHI-16-027, Ground Modification Methods Vol. I), Ch. 5:
 The stress concentration ratio, stiffness modulus and limits (max top-of-pier stress, min/max
 treatment depth, minimum clear spacing) are project inputs (GEC 13 gives n_s = 4-45 measured
 under rigid footings; vendor test values for k_g).
+Units: d, spacing, areas, stresses and k_g must carry units (bare numbers raise UnitsError);
+R_a and n_s are plain floats.
 """
 
 from __future__ import annotations
 
 import math
 
-from ..units import Q_, q
+from ..units import Q_, q, strict
 from ._common import ft, psf
 
 
+@strict(d="ft", spacing="ft", footing_area="ft**2")
 def replacement_ratio(d, spacing=None, grid="square", n_piers=None, footing_area=None) -> dict:
     """R_a either from a regular grid (spacing, grid 'square'|'triangular') or from a count of
     piers under a footing area: R_a = n pi d^2/4 / A."""
@@ -35,6 +38,7 @@ def replacement_ratio(d, spacing=None, grid="square", n_piers=None, footing_area
     return {"Ra": Ac / A, "A_pier": Q_(Ac, "ft**2"), "A_trib": Q_(A, "ft**2"), "grid": grid}
 
 
+@strict(d="ft", min_clear="ft")
 def max_replacement_ratio(d, min_clear, grid="triangular") -> dict:
     """Largest R_a a regular grid can reach with centre spacing s = d + clear:
     square pi d^2 / (4 s^2) ; triangular pi d^2 / (2 sqrt(3) s^2)."""
@@ -47,6 +51,7 @@ def max_replacement_ratio(d, min_clear, grid="triangular") -> dict:
     return {"Ra_max": Ra, "spacing": Q_(s, "ft"), "grid": grid}
 
 
+@strict(d="ft", footing_area="ft**2")
 def piers_for_ratio(Ra_target, d, footing_area) -> int:
     """Whole number of piers to reach at least R_a under a footing area (round up)."""
     A = float(q(footing_area).to("ft**2").magnitude)
@@ -54,6 +59,7 @@ def piers_for_ratio(Ra_target, d, footing_area) -> int:
     return math.ceil(float(Ra_target) * A / Ac - 1e-9)
 
 
+@strict(q_avg="psf")
 def stress_split(q_avg, Ra, ns) -> dict:
     """GEC 13 Eqs. 5-4/5-5 (= Eq. 5-12 for the pier): sigma_soil = q/[1+(n-1)Ra],
     sigma_column = n q/[1+(n-1)Ra]. Equilibrium: q = Ra sigma_c + (1 - Ra) sigma_s."""
@@ -63,6 +69,7 @@ def stress_split(q_avg, Ra, ns) -> dict:
             "check_q": Q_(ra * n * qq / den + (1 - ra) * qq / den, "psf")}
 
 
+@strict(q_avg="psf", kg="lbf/ft**3", lower_zone_settlement="inch")
 def rap_settlement(q_avg, Ra, ns, kg, lower_zone_settlement=None) -> dict:
     """Rammed aggregate pier upper-zone settlement s_uz = q_g / k_g (GEC 13 Eq. 5-12/5-13) plus an
     optional lower-zone settlement (compute it with settlement.layered_elastic_settlement or

@@ -48,6 +48,7 @@ class Clause:
     page: int | None = None
     full_end: int = 0    # end including descendants
     _src: str = field(default="", repr=False)
+    ocr: bool = False    # text read by OCR from a scanned page/image: lower confidence, check the image
 
     @property
     def own_text(self) -> str:
@@ -697,4 +698,8 @@ def verify_value(clause_text: str, value) -> ValueCheck:
 def index_document(rec) -> ClauseIndex:
     """ClauseIndex for an inventory DocRecord (uses its extracted text, pages and tables)."""
     dt = rec.doctext
-    return ClauseIndex(dt.text if dt else "", dt.pages if dt else None, dt.tables if dt else None, rec.name)
+    ix = ClauseIndex(dt.text if dt else "", dt.pages if dt else None, dt.tables if dt else None, rec.name)
+    if dt is not None and dt.ocr_pages:
+        for c in ix.clauses:
+            c.ocr = c.page in dt.ocr_pages or (c.page is None and dt.provenance == "ocr")
+    return ix

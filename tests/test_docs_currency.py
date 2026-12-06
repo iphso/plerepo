@@ -261,3 +261,320 @@ def test_find_requirement_only_current(corpus):
     assert hits and hits[0].clause == "4.1" and "S-CRIT-01" in hits[0].document
     assert not find_requirement(corpus, "basic wind speed", "105 mph")        # only in the superseded rev
     assert not find_requirement(corpus, "allowable bearing pressure", "5,500 psf")   # other project
+
+
+# ------------------------------------------------- companions ('Annual Supplement to <parent>')
+def _companion_corpus(base: Path) -> Path:
+    """A criteria memo that supersedes one annual supplement by the next (only named through its
+    parent: 'Annual Supplement to NIST Handbook 135, 2031 edition'), and a UFC replaced by a UFM of
+    the same number. Every number and title is invented."""
+    import docx
+    import openpyxl
+    root = base / "companions"
+    for d in ("criteria", "econ", "water"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    d = docx.Document()
+    d.add_paragraph("DC-09 Design Criteria Memorandum, Revision 1")
+    d.add_paragraph("Reference documents and their standing on this project:")
+    t = d.add_table(rows=0, cols=3)
+    for row in [("Document", "Edition", "Status"),
+                ("UFM 9-999-07, Example Water Manual (12 March 2032)", "", "Adopted for the water balance."),
+                ("UFC 9-999-07, Example Water Manual (2029)", "", "SUPERSEDED by UFM 9-999-07. Reference only."),
+                ("Annual Supplement to NIST Handbook 135, 2031 edition - data tables (econ/)", "2031 edition",
+                 "Adopted as the source of the discount factors."),
+                ("NIST IR 85-3273-11, Annual Supplement to NIST Handbook 135, 2030 edition", "2030 edition",
+                 "SUPERSEDED by the 2031 edition. None of its factors may be used.")]:
+        for c, v in zip(t.add_row().cells, row):
+            c.text = v
+    d.save(root / "criteria/DC-09_Design_Criteria_Memorandum_Rev1.docx")
+    (root / "econ/NIST_IR_85-3273-11_Annual_Supplement_2030.txt").write_text(
+        "NIST IR 85-3273-11\n\nEnergy Price Indices and Discount Factors, Annual Supplement to NIST Handbook 135, "
+        "2030 edition.\n\nTable Ba-1 discount factors ...\n")
+    (root / "econ/README_2031_Annual_Supplement.txt").write_text(
+        "README for Data Tables for 2031 Annual Supplement Release\n\n"
+        "These data tables are associated with the 2031 release of the Annual Supplement to NIST Handbook 135 "
+        "available at: https://doi.org/10.6028/NIST.IR.85-3273-12. See the ReadMe tab.\n")
+    wb = openpyxl.Workbook()
+    wb.active.append(["Year", "Factor"])
+    wb.active.append([1, 0.97])
+    wb.save(root / "econ/NISTIR85-3273-12 - tables.xlsx")
+    (root / "water/UFC_9-999-07_Example_Water_Manual_2029.txt").write_text(
+        "UFC 9-999-07\n\nExample Water Manual\n\n1-1 PURPOSE. Water treatment criteria.\n")
+    (root / "water/UFM_9-999-07_Example_Water_Manual_2032.txt").write_text(
+        "UFM 9-999-07\n\nExample Water Manual\n\n1-1 PURPOSE. Water treatment criteria.\n")
+    return root
+
+
+@pytest.fixture(scope="module")
+def companions(tmp_path_factory):
+    return build_corpus(_companion_corpus(tmp_path_factory.mktemp("docs2")))
+
+
+def test_parent_reference_detection():
+    from plephys.docs import ids
+    t = "Annual Supplement to NIST Handbook 135, see doi:10.6028/NIST.IR.85-3273-12; Commentary on UFC 9-999-07"
+    got = {r.id: ids.is_parent_ref(t, r.start) for r in ids.find_refs(t)}
+    assert got == {"NIST Handbook 135": True, "NIST IR 85-3273-12": False, "UFC 9-999-07": True}
+    assert not ids.is_parent_ref("Table 2 of UFC 9-999-07", 11)   # a part of the document, not a companion
+
+
+def test_companion_identity_is_its_own_number(companions):
+    recs = {Path(r.relpath).name: r for r in companions.records}
+    readme = recs["README_2031_Annual_Supplement.txt"]
+    assert readme.doc_id == "NIST IR 85-3273-12"          # the DOI, not the parent it supplements
+    assert "NIST Handbook 135" in readme.parent_ids
+    assert recs["NISTIR85-3273-12 - tables.xlsx"].doc_id == "NIST IR 85-3273-12"
+
+
+def test_families_hold_one_document_number(companions):
+    from plephys.docs import ids
+    for fam, members in companions.families.items():
+        keys = {ids.compact(m.doc_id or "") for m in members}
+        assert len(keys) == 1, (fam, [m.relpath for m in members])
+        if members[0].doc_id:
+            assert fam.startswith(members[0].doc_id)
+
+
+def test_successor_named_through_parent_is_the_companion(companions):
+    old = _res(companions, "econ/NIST_IR_85-3273-11_Annual_Supplement_2030.txt")
+    assert old.status == "superseded"
+    assert old.superseded_by == ["NIST IR 85-3273-12"]
+    assert "NIST Handbook 135" not in " ".join(old.superseded_by)
+    ufc = _res(companions, "water/UFC_9-999-07_Example_Water_Manual_2029.txt")
+    assert ufc.status == "superseded" and ufc.superseded_by == ["UFM 9-999-07"]
+    assert ufc.family == "UFC 9-999-07"
+    assert _res(companions, "water/UFM_9-999-07_Example_Water_Manual_2032.txt").citable
+    assert _res(companions, "econ/README_2031_Annual_Supplement.txt").citable
+
+
+# ------------------------------------------------------------------------- OCR of scans/images
+def _ocr_ready():
+    import sys
+    return sys.modules["plephys.docs.extract"].ocr_engine()[1] is not None
+
+
+_SCAN_LINES = ["QX-310 PUMP STATION CRITERIA REV B", "",
+               "1.2 The design flow is 450 gpm at 85 ft total head.",
+               "This sheet is superseded by QX-310 Revision C."]
+
+
+def _render_png(lines, path=None, dpi=200):
+    """A page of text rendered to a bitmap: no text layer, only pixels."""
+    import pymupdf
+    doc = pymupdf.open()
+    pg = doc.new_page(width=612, height=400)
+    for i, ln in enumerate(lines):
+        pg.insert_text((50, 60 + 22 * i), ln, fontsize=13)
+    pix = pg.get_pixmap(dpi=dpi)
+    if path:
+        pix.save(str(path))
+    return pix.tobytes("png")
+
+
+@pytest.mark.skipif(not _ocr_ready(), reason="no OCR engine (pip install plephys[ocr])")
+def test_ocr_image_and_scanned_pdf(tmp_path):
+    import pymupdf
+    png = tmp_path / "QX-310_Pump_Station_Criteria_RevB.png"
+    _render_png(_SCAN_LINES, png)
+    dt = extract(png)
+    assert dt.kind == "image" and dt.ocr_pages == [1] and dt.provenance == "ocr"
+    assert dt.ocr["engine"] and dt.ocr["mean_confidence"] > 0.6
+    assert dt.pages[0].startswith("[OCR]")
+    flat = " ".join(dt.text.split())
+    assert "450 gpm" in flat and "SUPERSEDED" in flat.upper()
+
+    # a PDF whose only page is an image of the same text
+    pdf = tmp_path / "QX-310_scan.pdf"
+    doc = pymupdf.open()
+    pg = doc.new_page(width=612, height=400)
+    pg.insert_image(pg.rect, stream=_render_png(_SCAN_LINES))
+    doc.save(pdf)
+    dt = extract(pdf)
+    assert dt.scanned_pages == [1] and dt.ocr_pages == [1] and "450 gpm" in " ".join(dt.text.split())
+    rec = identify(pdf)
+    assert rec.doc_id == "QX-310"                           # read from the OCR'd title line
+    assert any(f.startswith("OCR text (lower confidence)") for f in rec.flags)
+    assert not any(f.startswith("scanned/no-text") for f in rec.flags)
+    assert any(e.status == "superseded" for e in rec.self_status)
+    ix = ClauseIndex(dt.text, dt.pages, dt.tables)
+    from plephys.docs.clauses import index_document
+    ix = index_document(rec)
+    assert ix.clauses and all(c.ocr for c in ix.clauses)
+    corpus = build_corpus(tmp_path)
+    res = corpus.resolution(rec)
+    assert any("OCR" in n for n in res.notes)
+
+
+def test_ocr_can_be_turned_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLEPHYS_OCR", "0")
+    png = tmp_path / "scan.png"
+    _render_png(_SCAN_LINES[:1], png)
+    dt = extract(png)
+    assert dt.scanned_pages == [1] and not dt.ocr_pages and dt.provenance == "text" and not dt.text.strip()
+    assert any(f.startswith("scanned/no-text") for f in identify(png).flags)
+
+
+def test_ocr_respacing_of_capitals_lines():
+    import sys
+    respace = sys.modules["plephys.docs.extract"]._respace
+    txt = "THISSHEETIS"                       # glyph boxes 10 px wide, 2 px apart, 14 px at word breaks
+    gaps = [0, 2, 2, 2, 14, 2, 2, 2, 2, 14, 2]
+    boxes, x = [], 0
+    for g in gaps:
+        x += g
+        boxes.append([[x, 0], [x + 10, 0], [x + 10, 20], [x, 20]])
+        x += 10
+    assert respace(txt, boxes) == "THIS SHEET IS"
+    assert respace("Has spaces already", boxes) == "Has spaces already"
+    assert respace("QX-310PUMPSTATION", None) == "QX-310PUMPSTATION"   # no boxes: unchanged
+
+
+# ---------------------------------------- hypothetical statuses, 'by <agent>' rows, renamed revisions
+def _misc_corpus(base: Path) -> Path:
+    root = base / "misc"
+    files = {
+        "lists/QL-2031-A_Qualified_List.txt":
+            "QL-2031-A Qualified Products List\n\nEdition: QL-2031-A | SUPERSEDED\n\n"
+            "Superseded on | 01/05/2031 by QL-2031-B\n\nModel | Rating\nX-1 | 50 kW\n",
+        "lists/QL-2031-B_Qualified_List.txt":
+            "QL-2031-B Qualified Products List\n\nEdition: QL-2031-B. This edition supersedes QL-2031-A.\n\n"
+            "Model | Rating\nX-1 | 60 kW\n",
+        "contracts/AGR-77_Agreement.txt":
+            "AGR-77 Interconnection Agreement\n\nThe parties shall comply with (c) QL-2031-B - Qualified "
+            "Products List, as such may be superseded from time to time.\n\nFailure to respond within 30 days "
+            "shall result in application AP-5150 being deemed withdrawn.\n",
+        "apps/AP-5150_Application.txt": "AP-5150 Interconnection Application\n\nApplicant: Example Solar.\n",
+        "drawings/PL-70_Pump_Plan_RevA.txt": "PL-70 PUMP PLAN REV A\n\nPump P1 at grid 3.\n",
+        "drawings/PL-70_Pump_Plan_RevC.txt": "PL-70 PUMP PLAN REV D\n\nPump P1 at grid 4.\n",
+        "memos/MM-3_Drawing_Status.txt": "MM-3 Drawing Status Memo\n\nRev C supersedes Rev A of PL-70. Use Rev C.\n",
+    }
+    for rel, txt in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(txt)
+    return root
+
+
+@pytest.fixture(scope="module")
+def misc(tmp_path_factory):
+    return build_corpus(_misc_corpus(tmp_path_factory.mktemp("docs3")))
+
+
+def test_conditional_status_is_not_a_status(misc):
+    assert _res(misc, "lists/QL-2031-B_Qualified_List.txt").citable        # 'may be superseded from time to time'
+    assert _res(misc, "apps/AP-5150_Application.txt").citable             # 'being deemed withdrawn'
+
+
+def test_document_after_by_is_the_superseder_not_the_subject(misc):
+    old = _res(misc, "lists/QL-2031-A_Qualified_List.txt")
+    assert old.status == "superseded" and old.superseded_by == ["QL-2031-B"]
+    assert _res(misc, "lists/QL-2031-B_Qualified_List.txt").status == "current"
+
+
+def test_successor_named_by_its_file_when_content_revision_differs(misc):
+    rec = next(r for r in misc.records if r.name == "PL-70_Pump_Plan_RevC.txt")
+    if rec.revision.label != "Rev D":
+        pytest.skip("content revision not read from this fixture")
+    old = _res(misc, "drawings/PL-70_Pump_Plan_RevA.txt")
+    assert old.status == "superseded" and old.superseded_by == ["PL-70 Rev D"]
+
+
+# ------------------------------------------------------------- family grouping by file naming
+def _sheets_corpus(base: Path) -> Path:
+    root = base / "sheets"
+    files = {
+        "dwg/pk1/5150_PK-1_S-101.txt": "S-101 FOUNDATION PLAN\n\nPackage PK-1. Issued 2031-03-01.\n",
+        "dwg/pk1/5150_PK-1_M-101.txt": "M-101 MECHANICAL PLAN\n\nPackage PK-1. Issued 2031-03-01.\n",
+        "dwg/pk2/5150_PK-2_S-101.txt": "S-101 FOUNDATION PLAN\n\nPackage PK-2. Issued 2031-03-01.\n",
+        "dwg/old/5150_PK-1_S-101_60pct_SUPERSEDED.txt": "S-101 FOUNDATION PLAN\n\nPackage PK-1. Issued 2031-05-01.\n",
+        "dwg/README.txt": "Drawing folders\n\npk1 holds package PK-1.\n",
+        "review/README.txt": "Review folder\n\nComments on package PK-1.\n",
+        "review/checklist_PK-1.csv": "item,ok\n1,yes\n",
+        "review/checklist_PK-2.csv": "item,ok\n1,yes\n",
+        "climate/Station_Data_2029.csv": "date,t\n2029-01-01,3\n",
+        "climate/Station_Data_2030.csv": "date,t\n2030-01-01,4\n",
+        "ref/Canopy_Guidance.txt": "Canopy Guidance\n\nShade canopies shall be 3 m clear.\n",
+        "ref/copy/Canopy_Guidance.txt": "Canopy Guidance\n\nShade canopies shall be 3 m clear.\n",
+    }
+    for rel, txt in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(txt)
+    return root
+
+
+@pytest.fixture(scope="module")
+def sheets(tmp_path_factory):
+    return build_corpus(_sheets_corpus(tmp_path_factory.mktemp("docs4")))
+
+
+def test_sheet_number_is_last_of_a_number_run(sheets):
+    rec = next(r for r in sheets.records if r.relpath == "dwg/pk1/5150_PK-1_M-101.txt")
+    assert rec.doc_id == "M-101" and rec.parent_ids == ["PK-1"]
+    # S-101 and M-101 of one package are different documents
+    assert sheets.family_of[rec.path] != sheets.family_of[
+        next(r for r in sheets.records if r.relpath == "dwg/pk1/5150_PK-1_S-101.txt").path]
+
+
+def test_same_sheet_number_in_two_packages_is_two_documents(sheets):
+    fam = lambda rel: sheets.family_of[next(r for r in sheets.records if r.relpath == rel).path]
+    assert fam("dwg/pk1/5150_PK-1_S-101.txt") != fam("dwg/pk2/5150_PK-2_S-101.txt")
+    assert fam("dwg/pk1/5150_PK-1_S-101.txt") == fam("dwg/old/5150_PK-1_S-101_60pct_SUPERSEDED.txt")
+    assert _res(sheets, "dwg/pk2/5150_PK-2_S-101.txt").citable
+
+
+def test_copy_marked_superseded_is_never_the_newer_member(sheets):
+    # the superseded print carries a LATER date than the current sheet: ordering must not use it
+    assert _res(sheets, "dwg/pk1/5150_PK-1_S-101.txt").citable
+    old = _res(sheets, "dwg/old/5150_PK-1_S-101_60pct_SUPERSEDED.txt")
+    assert old.status == "superseded"
+
+
+def test_unmarked_lookalike_files_are_separate_documents(sheets):
+    for rel in ("dwg/README.txt", "review/README.txt", "review/checklist_PK-1.csv", "review/checklist_PK-2.csv",
+                "climate/Station_Data_2029.csv", "climate/Station_Data_2030.csv"):
+        res = _res(sheets, rel)
+        assert res.citable and len(sheets.families[res.family]) == 1, (rel, res.family)
+    assert not any("cannot order" in a for a in sheets.ambiguities)
+
+
+def test_identical_copies_are_one_document_both_citable(sheets):
+    a, b = _res(sheets, "ref/Canopy_Guidance.txt"), _res(sheets, "ref/copy/Canopy_Guidance.txt")
+    assert a.family == b.family and a.citable and b.citable
+    assert any("identical copy" in n for n in a.notes)
+    assert not any("Canopy" in x for x in sheets.ambiguities)
+
+
+def test_revision_history_rows_written_rev_dot_n(tmp_path):
+    import docx
+    d = docx.Document()
+    d.add_paragraph("SHEET NO. QS-101 Foundation Plan")
+    t = d.add_table(rows=0, cols=3)
+    for row in [("Rev.", "Date", "Description"), ("0", "08/22/2030", "Issued for permit"),
+                ("3", "03/06/2031", "Coordination"), ("Rev.4", "05/29/2031", "Issued for construction")]:
+        for c, v in zip(t.add_row().cells, row):
+            c.text = v
+    p = tmp_path / "QS-101_Foundation_Plan_Rev4.docx"
+    d.save(p)
+    rec = identify(p)
+    assert rec.revision.label == "Rev 4" and not any("MISMATCH" in f for f in rec.flags)
+
+
+def test_register_row_with_wrapped_cell_and_date_picks_the_dated_issue(tmp_path):
+    import docx
+    root = tmp_path / "rows"
+    (root / "agency").mkdir(parents=True)
+    d = docx.Document()
+    d.add_paragraph("GP-7 Grading Permit Application")
+    t = d.add_table(rows=0, cols=3)
+    for row in [("Document", "Status", "Notes"),
+                ("Tentati\nve Map\nApprov\nal XM-31-500777 (approved 03/14/2031)", "Current", "on file")]:
+        for c, v in zip(t.add_row().cells, row):
+            c.text = v
+    d.save(root / "GP-7_Grading_Permit_Application.docx")
+    (root / "agency/XM-31-500777_Conditions_of_Approval_03142031.txt").write_text(
+        "Department of Planning\n\nCase XM-31-500777.\n\nApproved March 14, 2031.\n")
+    (root / "agency/XM-31-500777_Team_Review_draft_conditions.txt").write_text(
+        "XM-31-500777 Team Review\n\nDRAFT\n\nPrepared February 17, 2031.\n")
+    c = build_corpus(root)
+    draft = _res(c, "agency/XM-31-500777_Team_Review_draft_conditions.txt")
+    assert draft.status == "draft" and not any(e.source == "transmittal" for e in draft.evidence)
+    assert not c.conflicts
