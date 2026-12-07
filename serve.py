@@ -1,0 +1,223 @@
+"""plerepo harness: one headless Claude Code session per task.
+
+Claude Code runs in the serve container with its built-in file and shell tools turned off. It works
+the task container through MCP:
+
+- `task` (task_mcp.py): shell / read_file / write_file / edit_file in the task container, via
+  taskbridge.Relay;
+- the task's own MCP servers (documents, spreadsheets, mail, CAD), proxied through the relay;
+- `plephys`: deterministic, unit-checked engineering calculations (find_tools -> describe_tool ->
+  call_tool).
+
+plephys is also installed into the task container at the start of each task (pure-Python wheels
+pushed over the relay), so the agent can `import plephys` in scripts that read the project files.
+
+Model access: the evaluator passes ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY. For local practice runs
+a Claude subscription token (`claude setup-token`, sk-ant-oat...) may be given as the key; it is
+handed to Claude Code as CLAUDE_CODE_OAUTH_TOKEN instead.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+from typing import Any
+
+import taskbridge
+
+HERE = pathlib.Path(__file__).resolve().parent
+CLAUDE = "/opt/harness/claude/node_modules/.bin/claude"
+WHEELS = pathlib.Path("/opt/harness/wheels")
+EFFORT = os.environ.get("CLAUDE_EFFORT", "max")
+STOP_BEFORE_SEC = 120
+MAX_RUNS = 4
+BACKOFF_SEC = 120
+TASK_LIB = "/tmp/plelib"
+BUILTIN_OFF = ["Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "LS", "NotebookEdit",
+               "NotebookRead", "WebFetch", "WebSearch", "BashOutput", "KillShell", "Monitor"]
+RESUME = "Your previous run was interrupted. Continue the task where you left off; check the " \
+         "deliverables you already wrote before redoing work."
+
+SYSTEM = """\
+You are a senior professional engineer completing a project deliverable. The project's files live in
+a remote Linux container (no internet). Your local workspace is empty and is NOT where the work
+happens: act on the container only through the `task` MCP tools (shell runs bash there, starting in
+{workdir}; read_file / write_file / edit_file use container paths). {apps}
+
+Engineering calculations: the `plephys` MCP server is a library of deterministic, unit-checked
+engineering tools (electrical, mechanical, structural, civil, geotechnical, fire, construction,
+CAD/BIM, cost). Use it instead of doing engineering arithmetic by hand:
+find_tools("keywords") -> describe_tool(name) (read the equation, reference and validity) ->
+call_tool(name, args_json). The same library is importable inside the task container:
+`PYTHONPATH={lib} python3 -c "import plephys"` (e.g. `from plephys.elec import ...`), so scripts that
+read the project files can call it directly. Code tables and project criteria are inputs: take them
+from the project's own documents, not from memory.
+
+How to work:
+- Read the whole instruction, then inventory and read the project files it points to (drawings,
+  specs, spreadsheets, correspondence) before deciding anything. Project documents override
+  generic assumptions; note conflicts between documents explicitly.
+- Do every number with a tool or a script; check key results a second way (hand check, limiting
+  case, conservation, units).
+- Write each deliverable exactly where, with the name and in the format the instruction asks,
+  early; then improve it. Re-open what you wrote to confirm it is complete and readable.
+- State assumptions, cite the governing code sections and document sources in the deliverable.
+- You have about {minutes} minutes. Reserve time to finish and verify the deliverables.
+- End with a short summary: what you delivered and where, key results, assumptions.
+"""
+
+
+def model_env(home: pathlib.Path, relay: taskbridge.Relay) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items()}
+    key = env.get("ANTHROPIC_API_KEY") or env.get("MODEL_API_KEY") or ""
+    if key.startswith("sk-ant-oat"):
+        env.pop("ANTHROPIC_API_KEY", None)
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = key
+        if env.get("ANTHROPIC_BASE_URL", "").rstrip("/") == "https://api.anthropic.com":
+            env.pop("ANTHROPIC_BASE_URL")
+    env.update(HOME=str(home), DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1",
+               DISABLE_ERROR_REPORTING="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+               IS_SANDBOX="1", PATH="/opt/harness/node/bin:" + env.get("PATH", "/usr/bin:/bin"))
+    return relay.env(env)
+
+
+async def install_plephys(session: taskbridge.Session) -> str:
+    """Push the wheels and unpack them into TASK_LIB in the task container."""
+    wheels = sorted(WHEELS.glob("*.whl"))
+    if not wheels:
+        return "no wheels in the bundle"
+    await session.exec(f"rm -rf {TASK_LIB} /tmp/plewheels && mkdir -p {TASK_LIB} /tmp/plewheels")
+    for w in wheels:
+        await session.write_file(f"/tmp/plewheels/{w.name}", w.read_bytes())
+    r = await session.exec(
+        f"cd /tmp/plewheels && python3 -c \"import zipfile,glob;"
+        f"[zipfile.ZipFile(w).extractall('{TASK_LIB}') for w in glob.glob('*.whl')]\" && "
+        f"PYTHONPATH={TASK_LIB} python3 -c 'import plephys, pint; print(\"plephys ok\")'",
+        timeout_sec=300)
+    return (r.get("output") or "").strip()[-500:]
+
+
+async def configure(session: taskbridge.Session, relay: taskbridge.Relay,
+                    home: pathlib.Path) -> tuple[pathlib.Path, str]:
+    servers: dict[str, Any] = {
+        "task": {"command": sys.executable, "args": [str(HERE / "task_mcp.py")],
+                 "env": {"TASK_RELAY_URL": relay.url, "TASK_WORKDIR": session.workdir}},
+        "plephys": {"command": sys.executable, "args": ["-m", "plephys.server"],
+                    "env": {"HOME": str(home), "MPLCONFIGDIR": str(home / ".mpl")}},
+    }
+    apps = []
+    for s in session.mcp_servers:
+        if s["name"] in servers:
+            continue
+        servers[s["name"]] = {"type": "http", "url": relay.mcp_url(s["name"])}
+        apps.append(f"`{s['name']}`")
+    cfg = home / "mcp.json"
+    cfg.write_text(json.dumps({"mcpServers": servers}, indent=2))
+    left = session.time_left()
+    note = (f"The project also offers applications through these MCP servers: {', '.join(apps)}; "
+            "use them for the project's email, documents, spreadsheets, drawings and records."
+            if apps else "")
+    system = SYSTEM.format(workdir=session.workdir, apps=note, lib=TASK_LIB,
+                           minutes="unlimited" if left is None else int(left // 60) - 5)
+    return cfg, system
+
+
+def parse(stream: pathlib.Path) -> dict[str, Any]:
+    out: dict[str, Any] = {"session": None, "result": None, "is_error": False, "usage": {},
+                           "cost": 0.0, "texts": [], "tools": 0, "subtype": None}
+    if not stream.exists():
+        return out
+    for line in stream.read_text(errors="replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        out["session"] = ev.get("session_id") or out["session"]
+        if ev.get("type") == "assistant":
+            for block in (ev.get("message") or {}).get("content") or []:
+                if block.get("type") == "text" and block.get("text", "").strip():
+                    out["texts"].append(block["text"].strip())
+                elif block.get("type") == "tool_use":
+                    out["tools"] += 1
+        elif ev.get("type") == "result":
+            out.update(result=ev.get("result"), is_error=bool(ev.get("is_error")),
+                       usage=ev.get("usage") or {}, cost=ev.get("total_cost_usd") or 0.0,
+                       subtype=ev.get("subtype"))
+    return out
+
+
+async def solve(session: taskbridge.Session) -> str:
+    runs: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(prefix="cc-", dir=os.environ.get("HOME") or "/tmp",
+                                     ignore_cleanup_errors=True) as scratch:
+        home = pathlib.Path(scratch)
+        (home / "workspace").mkdir()
+        async with taskbridge.Relay(session) as relay:
+            try:
+                await session.log("plephys in task container: " + await install_plephys(session))
+            except Exception as e:  # noqa: BLE001 -- the MCP server still works without it
+                await session.log(f"plephys install in task container failed: {e}")
+            cfg, system = await configure(session, relay, home)
+            env = model_env(home, relay)
+            prompt, sid = session.instruction, None
+            for n in range(MAX_RUNS):
+                stream = home / f"stream{n}.jsonl"
+                argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose",
+                        "--model", os.environ.get("MODEL_NAME", "claude-opus-5-5"),
+                        "--effort", EFFORT, "--mcp-config", str(cfg), "--strict-mcp-config",
+                        "--append-system-prompt", system, "--disallowedTools", ",".join(BUILTIN_OFF),
+                        "--permission-mode", "bypassPermissions",
+                        *(["--resume", sid] if sid else [])]
+                fh = stream.open("wb")
+
+                async def on_line(line: bytes, fh=fh):
+                    fh.write(line if line.endswith(b"\n") else line + b"\n")
+                    fh.flush()
+
+                try:
+                    await taskbridge.run_process(argv, session, env=env, cwd=str(home / "workspace"),
+                                                 stdin=prompt.encode(), on_line=on_line,
+                                                 stop_before_sec=STOP_BEFORE_SEC,
+                                                 log_prefix="claude: ")
+                finally:
+                    fh.close()
+                    runs.append(parse(stream))
+                r = runs[-1]
+                answer = r["result"] if isinstance(r["result"], str) and r["result"].strip() else \
+                    (r["texts"][-1] if r["texts"] else "")
+                session.final_message = answer or session.final_message
+                sid = r["session"] or sid
+                await session.log(f"claude run {n}: subtype={r['subtype']} error={r['is_error']} "
+                                  f"tools={r['tools']} cost=${r['cost']:.2f}")
+                left = session.time_left()
+                if not r["is_error"] and r["result"] is not None:
+                    break
+                if not sid or (left is not None and left < BACKOFF_SEC + STOP_BEFORE_SEC + 300):
+                    break
+                await asyncio.sleep(BACKOFF_SEC * (n + 1) if r["tools"] == 0 else 10)
+                prompt = RESUME
+    usage: dict[str, int] = {}
+    for r in runs:
+        for k, v in r["usage"].items():
+            if isinstance(v, int):
+                usage[k] = usage.get(k, 0) + v
+    cache = usage.get("cache_read_input_tokens", 0)
+    await session.usage(os.environ.get("MODEL_NAME", "claude-opus-5-5"),
+                        usage.get("input_tokens", 0) + cache
+                        + usage.get("cache_creation_input_tokens", 0),
+                        usage.get("output_tokens", 0), cache)
+    if not any(r["tools"] or r["texts"] for r in runs):
+        raise RuntimeError(f"claude produced nothing: {runs[-1] if runs else 'no run'}")
+    return session.final_message or "Stopped before a final answer; work is in the task container."
+
+
+if __name__ == "__main__":
+    taskbridge.run(solve)
