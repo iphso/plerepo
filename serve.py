@@ -73,13 +73,27 @@ How to work:
   (each zone, lift, member, run, scenario), and re-run it after every change. A design is not done
   until every hard row passes with the margin stated.
 - Do every number with a tool or a script; check key results a second way (hand check, limiting
-  case, conservation, units). Geometry must be consistent with the model: quantities, areas and
-  zones must respect openings, overlaps and boundaries as drawn.
-- Reported values must be exactly what the stated method computes for the final design --
-  never padded, rounded up "for safety" or carried over from an earlier iteration; put
-  conservatism in the design, not in the reported numbers. Name the governing case actually
-  found by the calculation. Regenerate every deliverable from one final script run so all files
-  agree.
+  case, conservation, units).
+- Deliverables are graded by a program that parses your files and re-derives everything from them
+  literally. Geometry means exactly what is drawn: a rectangle/polygon/zone covers every point
+  inside it, so a region that must not include an opening, void, exclusion or another region has
+  to be split into pieces that tile around it -- a note saying "net of openings" does not count.
+  Areas, counts and totals you report must equal what the drawn geometry gives. Before finishing,
+  re-open your deliverable files with a fresh script (not your in-memory model) and check:
+  no region overlaps a void/exclusion or another region unless allowed, coverage is complete,
+  and every reported quantity matches the geometry in the files.
+- Reported values are compared, in both directions, with an independent re-derivation from the
+  project documents. A value that is higher than the documented method gives is as wrong as one
+  that is lower: no padding, no rounding up "for safety", no picking the larger of two readings to
+  be conservative, nothing carried over from an earlier iteration. When a quantity (deflection,
+  demand, force, pressure...) is defined in the documents, implement that definition literally
+  (quote it in your notes) -- including what it is measured relative to and which load
+  combination / net effects it uses. Put conservatism in the design (capacity margins), never in
+  the reported numbers.
+- "Governing" means the case with the highest demand/capacity ratio across ALL scenarios and ALL
+  check types (strength, uplift, shear, deflection, stability...) for that item -- compute every
+  ratio and take the maximum; do not restrict to one load family.
+- Regenerate every deliverable from one final script run so all files agree.
 - Write each deliverable exactly where, with the name and in the format the instruction asks,
   early; then improve it. Re-open what you wrote to confirm it is complete and readable.
 - State assumptions, cite the governing code sections and document sources in the deliverable.
@@ -127,9 +141,21 @@ Review procedure:
    (openings, boundaries, overlaps), required fields and file formats.
 2. Open every deliverable. Using your own scripts (read the files; do not reuse the engineer's
    checker), test every item (each zone, member, lift, run, scenario...) against every hard
-   requirement. Recompute a sample of reported values independently and flag any that do not
-   match what the stated method gives for the final design (padded or stale numbers count as
-   errors), and any governing case that is misidentified.
+   requirement. The deliverables will be graded by a program that parses them literally, so read
+   them that way:
+   - Geometry means what is drawn: a rectangle/zone covers everything inside it. Flag (HARD) any
+     region that overlaps an opening, void, exclusion or another region, whatever the text says
+     about netting it out, and any reported area/count/total that differs from the drawn geometry.
+   - Recompute every reported demand/result value from the documents' own definition of that
+     quantity (what it is measured relative to, which combination and net effects). Flag (HARD)
+     any reported value that differs by more than ~2% in EITHER direction -- a conservative,
+     padded or "larger reading" value fails exactly like an unconservative one. Where two readings
+     are plausible, say which one the document's wording supports; do not endorse the larger one
+     because it is safe.
+   - The governing case must be the highest demand/capacity ratio across all scenarios and all
+     check types; recompute it per item and flag any mismatch.
+   Do not just reproduce the engineer's model: where your numbers agree with theirs, ask whether
+   you both used the same questionable convention, and test the alternative the documents state.
 3. If a deliverable is a register/list of constraints or requirements, compare it with your list
    and name every applicable requirement that is missing or has a wrong value.
 4. Check that deliverables are where, named and formatted as the instruction asks and agree
