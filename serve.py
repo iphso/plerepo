@@ -20,13 +20,11 @@ handed to Claude Code as CLAUDE_CODE_OAUTH_TOKEN instead.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import os
 import pathlib
 import sys
 import tempfile
-import time
 from typing import Any
 
 import taskbridge
@@ -61,16 +59,101 @@ from the project's own documents, not from memory.
 
 How to work:
 - Read the whole instruction, then inventory and read the project files it points to (drawings,
-  specs, spreadsheets, correspondence) before deciding anything. Project documents override
-  generic assumptions; note conflicts between documents explicitly.
+  specs, spreadsheets, correspondence, code/rule extracts) before deciding anything. Project
+  documents override generic assumptions; note conflicts between documents explicitly.
+- Requirements first. Before designing, go through EVERY rule, code, standard, specification and
+  procedure document provided, clause by clause (not by skimming), and build a requirements register:
+  id, source document + clause, the requirement in one line, the numeric limit and units, hard
+  (safety / feasibility / code / contract) or soft, and how you will check it. Include clauses that
+  seem obvious or generic (e.g. capacity factors that include self-weight, minimum widths and
+  gaps, heights, spacings, ratios, intervals); missing one hard requirement can void the whole
+  design. If a deliverable asks for a constraint/requirement register, it must list every
+  applicable hard requirement from the documents, not just the ones that govern.
+- Write a checker script that tests the design against EVERY register row, for every item
+  (each zone, lift, member, run, scenario), and re-run it after every change. A design is not done
+  until every hard row passes with the margin stated.
 - Do every number with a tool or a script; check key results a second way (hand check, limiting
-  case, conservation, units).
+  case, conservation, units). Geometry must be consistent with the model: quantities, areas and
+  zones must respect openings, overlaps and boundaries as drawn.
+- Reported values must be exactly what the stated method computes for the final design --
+  never padded, rounded up "for safety" or carried over from an earlier iteration; put
+  conservatism in the design, not in the reported numbers. Name the governing case actually
+  found by the calculation. Regenerate every deliverable from one final script run so all files
+  agree.
 - Write each deliverable exactly where, with the name and in the format the instruction asks,
   early; then improve it. Re-open what you wrote to confirm it is complete and readable.
 - State assumptions, cite the governing code sections and document sources in the deliverable.
-- You have about {minutes} minutes. Reserve time to finish and verify the deliverables.
+- You have about {minutes} minutes for this session (an independent reviewer will audit your
+  deliverables afterwards and you will get its findings to fix). Reserve time to finish and
+  verify the deliverables.
 - End with a short summary: what you delivered and where, key results, assumptions.
 """
+
+
+REVIEW_FILE = "/tmp/plereview/findings.md"
+
+REVIEW_SYSTEM = """\
+You are an independent checking engineer. Another engineer has just produced deliverables for the
+task below; your job is to find everything that would make them non-compliant, wrong or
+incomplete before they are issued. You have NOT seen their reasoning, and you must not trust their
+own checks or their summary: derive the requirements yourself from the documents.
+
+The project's files live in a remote Linux container (no internet). Act on it only through the
+`task` MCP tools (shell runs bash there, starting in {workdir}). {apps}
+The `plephys` MCP server (find_tools -> describe_tool -> call_tool) and
+`PYTHONPATH={lib} python3 -c "import plephys"` provide deterministic engineering calculations.
+
+Do NOT modify, move or delete any deliverable. Write only under /tmp/plereview/.
+You have about {minutes} minutes. Write your findings file early and update it as you go.
+"""
+
+REVIEW_PROMPT = """\
+TASK GIVEN TO THE ENGINEER:
+<instruction>
+{instruction}
+</instruction>
+
+THE ENGINEER'S CLOSING SUMMARY (claims, not evidence):
+<summary>
+{summary}
+</summary>
+
+Review procedure:
+1. Read the instruction and every rule, code, standard, specification and procedure document in
+   the project clause by clause. List every hard requirement (safety, feasibility, code, contract,
+   deliverable format) with its source clause and numeric limit. Pay special attention to
+   requirements that are easy to skip: load factors that include self-weight, minimum
+   widths/gaps/clearances, heights, ratios, spacing and interval limits, geometric exclusions
+   (openings, boundaries, overlaps), required fields and file formats.
+2. Open every deliverable. Using your own scripts (read the files; do not reuse the engineer's
+   checker), test every item (each zone, member, lift, run, scenario...) against every hard
+   requirement. Recompute a sample of reported values independently and flag any that do not
+   match what the stated method gives for the final design (padded or stale numbers count as
+   errors), and any governing case that is misidentified.
+3. If a deliverable is a register/list of constraints or requirements, compare it with your list
+   and name every applicable requirement that is missing or has a wrong value.
+4. Check that deliverables are where, named and formatted as the instruction asks and agree
+   with each other (quantities, totals, ids).
+
+Write {review_file} (mkdir -p /tmp/plereview): a numbered list, most severe first, each with the
+requirement and source clause, the deliverable/file and items affected, the evidence (your numbers vs
+theirs), and the concrete fix. Mark each HARD or SOFT. If you find nothing wrong, say what you
+checked. End your reply with the same list.
+""".replace("{review_file}", REVIEW_FILE)
+
+FIX_PROMPT = """\
+An independent checking engineer audited your deliverables against the project documents. Their
+findings are below. For each one: verify it against the documents (they can be wrong); if it is
+right, fix the design and regenerate every affected deliverable from your final script, then
+re-run your full checker. Add any requirement they list that is missing from your requirements
+register / constraint register deliverable. Do not break anything that already passes. You have
+about {minutes} minutes; keep the deliverables in a valid, complete state at all times.
+
+<findings>
+{findings}
+</findings>
+
+End with a short summary of what you changed and the final key results."""
 
 
 def model_env(home: pathlib.Path, relay: taskbridge.Relay) -> dict[str, str]:
@@ -119,13 +202,10 @@ async def configure(session: taskbridge.Session, relay: taskbridge.Relay,
         apps.append(f"`{s['name']}`")
     cfg = home / "mcp.json"
     cfg.write_text(json.dumps({"mcpServers": servers}, indent=2))
-    left = session.time_left()
     note = (f"The project also offers applications through these MCP servers: {', '.join(apps)}; "
             "use them for the project's email, documents, spreadsheets, drawings and records."
             if apps else "")
-    system = SYSTEM.format(workdir=session.workdir, apps=note, lib=TASK_LIB,
-                           minutes="unlimited" if left is None else int(left // 60) - 5)
-    return cfg, system
+    return cfg, note
 
 
 def parse(stream: pathlib.Path) -> dict[str, Any]:
@@ -154,8 +234,89 @@ def parse(stream: pathlib.Path) -> dict[str, Any]:
     return out
 
 
+def minutes(session: taskbridge.Session, stop_before: float) -> str:
+    left = session.time_left()
+    return "unlimited" if left is None else str(max(1, int((left - stop_before) // 60)))
+
+
+def reserves(session: taskbridge.Session) -> tuple[float, float]:
+    """Seconds kept back from the work phase for review and for fixing, sized to the budget."""
+    left = session.time_left()
+    if left is None:
+        return 0.0, 0.0
+    if left < 25 * 60:          # too short for a review round: work until the end
+        return 0.0, 0.0
+    review = min(max(0.12 * left, 6 * 60), 25 * 60)
+    fix = min(max(0.15 * left, 8 * 60), 30 * 60)
+    return review, fix
+
+
+class Runner:
+    def __init__(self, session, env, home, cfg):
+        self.session, self.env, self.home, self.cfg = session, env, home, cfg
+        self.runs: list[dict[str, Any]] = []
+        self.n = 0
+
+    async def run(self, prompt: str, system: str, *, sid: str | None, stop_before: float,
+                  label: str, tools_off: list[str], keep_answer: bool = True) -> dict[str, Any]:
+        """One Claude Code session (resuming `sid` if given), retried/resumed on errors."""
+        r: dict[str, Any] = {}
+        for attempt in range(MAX_RUNS):
+            left = self.session.time_left()
+            if left is not None and left < stop_before + 120:
+                break
+            stream = self.home / f"stream{self.n}-{label}.jsonl"
+            self.n += 1
+            argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose",
+                    "--model", os.environ.get("MODEL_NAME", "claude-opus-5-5"),
+                    "--effort", EFFORT, "--mcp-config", str(self.cfg), "--strict-mcp-config",
+                    "--append-system-prompt", system, "--disallowedTools", ",".join(tools_off),
+                    "--permission-mode", "bypassPermissions",
+                    *(["--resume", sid] if sid else [])]
+            fh = stream.open("wb")
+
+            async def on_line(line: bytes, fh=fh):
+                fh.write(line if line.endswith(b"\n") else line + b"\n")
+                fh.flush()
+
+            try:
+                await taskbridge.run_process(argv, self.session, env=self.env,
+                                             cwd=str(self.home / "workspace"),
+                                             stdin=prompt.encode(), on_line=on_line,
+                                             stop_before_sec=stop_before,
+                                             log_prefix=f"claude[{label}]: ")
+            finally:
+                fh.close()
+                r = parse(stream)
+                self.runs.append(r)
+            text = r["result"] if isinstance(r["result"], str) and r["result"].strip() else \
+                (r["texts"][-1] if r["texts"] else "")
+            r["answer"] = text
+            if keep_answer and text:
+                self.session.final_message = text
+            sid = r["session"] or sid
+            r["sid"] = sid
+            await self.session.log(f"claude {label} run {attempt}: subtype={r['subtype']} "
+                                   f"error={r['is_error']} tools={r['tools']} cost=${r['cost']:.2f}")
+            if not r["is_error"] and r["result"] is not None:
+                break
+            left = self.session.time_left()
+            if not sid or (left is not None and left < stop_before + BACKOFF_SEC + 300):
+                break
+            await asyncio.sleep(BACKOFF_SEC * (attempt + 1) if r["tools"] == 0 else 10)
+            prompt = RESUME
+        return r
+
+    def usage(self) -> dict[str, int]:
+        usage: dict[str, int] = {}
+        for r in self.runs:
+            for k, v in r["usage"].items():
+                if isinstance(v, int):
+                    usage[k] = usage.get(k, 0) + v
+        return usage
+
+
 async def solve(session: taskbridge.Session) -> str:
-    runs: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="cc-", dir=os.environ.get("HOME") or "/tmp",
                                      ignore_cleanup_errors=True) as scratch:
         home = pathlib.Path(scratch)
@@ -165,58 +326,54 @@ async def solve(session: taskbridge.Session) -> str:
                 await session.log("plephys in task container: " + await install_plephys(session))
             except Exception as e:  # noqa: BLE001 -- the MCP server still works without it
                 await session.log(f"plephys install in task container failed: {e}")
-            cfg, system = await configure(session, relay, home)
+            cfg, apps = await configure(session, relay, home)
             env = model_env(home, relay)
-            prompt, sid = session.instruction, None
-            for n in range(MAX_RUNS):
-                stream = home / f"stream{n}.jsonl"
-                argv = [CLAUDE, "-p", "--output-format", "stream-json", "--verbose",
-                        "--model", os.environ.get("MODEL_NAME", "claude-opus-5-5"),
-                        "--effort", EFFORT, "--mcp-config", str(cfg), "--strict-mcp-config",
-                        "--append-system-prompt", system, "--disallowedTools", ",".join(BUILTIN_OFF),
-                        "--permission-mode", "bypassPermissions",
-                        *(["--resume", sid] if sid else [])]
-                fh = stream.open("wb")
+            runner = Runner(session, env, home, cfg)
+            review_res, fix_res = reserves(session)
 
-                async def on_line(line: bytes, fh=fh):
-                    fh.write(line if line.endswith(b"\n") else line + b"\n")
-                    fh.flush()
+            # 1. work
+            stop = STOP_BEFORE_SEC + review_res + fix_res
+            system = SYSTEM.format(workdir=session.workdir, apps=apps, lib=TASK_LIB,
+                                   minutes=minutes(session, stop))
+            work = await runner.run(session.instruction, system, sid=None, stop_before=stop,
+                                    label="work", tools_off=BUILTIN_OFF)
 
-                try:
-                    await taskbridge.run_process(argv, session, env=env, cwd=str(home / "workspace"),
-                                                 stdin=prompt.encode(), on_line=on_line,
-                                                 stop_before_sec=STOP_BEFORE_SEC,
-                                                 log_prefix="claude: ")
-                finally:
-                    fh.close()
-                    runs.append(parse(stream))
-                r = runs[-1]
-                answer = r["result"] if isinstance(r["result"], str) and r["result"].strip() else \
-                    (r["texts"][-1] if r["texts"] else "")
-                session.final_message = answer or session.final_message
-                sid = r["session"] or sid
-                await session.log(f"claude run {n}: subtype={r['subtype']} error={r['is_error']} "
-                                  f"tools={r['tools']} cost=${r['cost']:.2f}")
-                left = session.time_left()
-                if not r["is_error"] and r["result"] is not None:
-                    break
-                if not sid or (left is not None and left < BACKOFF_SEC + STOP_BEFORE_SEC + 300):
-                    break
-                await asyncio.sleep(BACKOFF_SEC * (n + 1) if r["tools"] == 0 else 10)
-                prompt = RESUME
-    usage: dict[str, int] = {}
-    for r in runs:
-        for k, v in r["usage"].items():
-            if isinstance(v, int):
-                usage[k] = usage.get(k, 0) + v
+            # 2. independent review (fresh context), 3. fix (resume the work session)
+            if review_res and work.get("sid") and (work["tools"] or work["texts"]):
+                stop = STOP_BEFORE_SEC + fix_res
+                rsys = REVIEW_SYSTEM.format(workdir=session.workdir, apps=apps, lib=TASK_LIB,
+                                            minutes=minutes(session, stop))
+                review = await runner.run(REVIEW_PROMPT.format(instruction=session.instruction,
+                                                               summary=work.get("answer") or ""),
+                                          rsys, sid=None, stop_before=stop, label="review",
+                                          tools_off=BUILTIN_OFF + ["Task", "Agent"],
+                                          keep_answer=False)
+                findings = await read_findings(session, review)
+                if findings:
+                    await runner.run(FIX_PROMPT.format(findings=findings,
+                                                       minutes=minutes(session, STOP_BEFORE_SEC)),
+                                     system, sid=work["sid"], stop_before=STOP_BEFORE_SEC,
+                                     label="fix", tools_off=BUILTIN_OFF)
+    usage = runner.usage()
     cache = usage.get("cache_read_input_tokens", 0)
     await session.usage(os.environ.get("MODEL_NAME", "claude-opus-5-5"),
                         usage.get("input_tokens", 0) + cache
                         + usage.get("cache_creation_input_tokens", 0),
                         usage.get("output_tokens", 0), cache)
-    if not any(r["tools"] or r["texts"] for r in runs):
-        raise RuntimeError(f"claude produced nothing: {runs[-1] if runs else 'no run'}")
+    if not any(r["tools"] or r["texts"] for r in runner.runs):
+        raise RuntimeError(f"claude produced nothing: {runner.runs[-1] if runner.runs else 'no run'}")
     return session.final_message or "Stopped before a final answer; work is in the task container."
+
+
+async def read_findings(session: taskbridge.Session, review: dict[str, Any]) -> str:
+    try:
+        r = await session.exec(f"cat {REVIEW_FILE} 2>/dev/null", timeout_sec=60)
+        text = (r.get("output") or "").strip()
+    except Exception:  # noqa: BLE001
+        text = ""
+    if not text:
+        text = (review.get("answer") or "").strip()
+    return text[:60000]
 
 
 if __name__ == "__main__":

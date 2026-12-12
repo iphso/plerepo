@@ -207,3 +207,22 @@ def test_units_are_enforced():
         t.scaffold_planks(1000, Q_(1500, "lbf"), Q_(9.5, "inch"))
     with pytest.raises(UnitsError):
         t.power_line_min_clearance(34.5)
+
+
+def test_scaffold_planks_self_weight_and_open_space():
+    # 4 x 750 = 3000 lb exactly fits 2 x 1500 lb planks; adding 2 x 45 lb plank self-weight
+    # (1926.451(a)(1): "its own weight and at least 4 times the maximum intended load") needs 3
+    p = t.scaffold_planks(Q_(750, "lbf"), Q_(1500, "lbf"), Q_(9.5, "inch"), plank_weight=Q_(45, "lbf"))
+    assert p["planks"] == 3 and p["capacity_ok"]
+    assert t.scaffold_planks(Q_(750, "lbf"), Q_(1500, "lbf"), Q_(9.5, "inch"))["planks"] == 2
+    # 36 in frame: 2 planks leave 17 in (> 9.5 in) -> 3 planks leave 7.5 in
+    p = t.scaffold_planks(Q_(100, "lbf"), Q_(1500, "lbf"), Q_(9.5, "inch"), frame_width=Q_(36, "inch"),
+                          max_open_space=Q_(9.5, "inch"))
+    assert p["planks"] == 3 and abs(p["open_space"].m_as("inch") - 7.5) < 1e-9 and p["ok"]
+    # 60 in frame, 5 planks leave 12.5 in -> 6 planks (3.0 in)
+    p = t.scaffold_planks(Q_(100, "lbf"), Q_(1500, "lbf"), Q_(9.5, "inch"), frame_width=Q_(60, "inch"),
+                          max_open_space=Q_(9.5, "inch"))
+    assert p["planks"] == 6
+    c = t.scaffold_open_space_check(Q_(36, "inch"), Q_(19, "inch"), max_open_space=Q_(9.5, "inch"))
+    assert not c["ok"] and abs(c["open_space"].m_as("inch") - 17) < 1e-9
+    assert not t.scaffold_open_space_check(Q_(36, "inch"), Q_(28.5, "inch"))["ok"]  # 7.5 in > 1 in

@@ -27,6 +27,7 @@ OSHA_1926_451 = {
     "min_platform_width_in": (18, "1926.451(b)(2): platforms and walkways at least 18 in wide"),
     "max_front_edge_gap_in": (14, "1926.451(b)(3): front edge <= 14 in from the face of the work unless guardrails/PFAS"),
     "max_plank_gap_in": (1, "1926.451(b)(1)(i): space between planks and uprights <= 1 in"),
+    "max_open_space_justified_in": (9.5, "1926.451(b)(1)(ii): where a wider space is necessary, plank as fully as possible; remaining open space <= 9.5 in"),
     "min_end_overhang_in": (6, "1926.451(b)(4): each end extends over the centerline of its support >= 6 in (unless cleated/restrained)"),
     "max_end_overhang_10ft_in": (12, "1926.451(b)(5)(i): platform <= 10 ft long extends <= 12 in beyond support unless designed/guarded"),
     "max_end_overhang_over10ft_in": (18, "1926.451(b)(5)(ii): platform > 10 ft long extends <= 18 in beyond support unless designed/guarded"),
@@ -60,19 +61,61 @@ def scaffold_capacity_check(ultimate_capacity, max_intended_load, self_weight=Q_
             "ratio": float(ultimate_capacity / req), "ok": bool(ultimate_capacity >= req * (1 - 1e-12))}
 
 
-@strict(max_intended_load="lbf", plank_capacity="lbf", plank_width="inch", min_width="inch")
+@strict(max_intended_load="lbf", plank_capacity="lbf", plank_width="inch", min_width="inch",
+        plank_weight="lbf", platform_self_weight="lbf", frame_width="inch", max_open_space="inch")
 def scaffold_planks(max_intended_load, plank_capacity, plank_width, min_width=Q_(18, "inch"),
-                    factor: float = 4.0) -> dict:
-    """Planks per platform bay: enough planks that their combined ultimate capacity is at least
-    ``factor`` x the bay's maximum intended load (1926.451(a)(1), load shared by the planks of
-    the bay) AND the platform is at least ``min_width`` wide (1926.451(b)(2)).
-    n = max(ceil(factor MIL / plank capacity), ceil(min_width / plank_width))."""
-    n_cap = math.ceil(float(factor * max_intended_load / plank_capacity) - 1e-9)
+                    factor: float = 4.0, plank_weight=Q_(0, "lbf"),
+                    platform_self_weight=Q_(0, "lbf"), frame_width=None,
+                    max_open_space=Q_(1, "inch")) -> dict:
+    """Planks per platform bay, satisfying ALL of:
+
+    - capacity, 1926.451(a)(1): the platform supports its OWN WEIGHT plus ``factor`` (4) x the
+      maximum intended load: n * plank_capacity >= platform_self_weight + n * plank_weight
+      + factor * MIL  (plank_weight = weight of one plank in the bay; platform_self_weight =
+      any other dead weight carried by the planks). Leaving the self-weight out is a common
+      error that can under-plank by one;
+    - width, 1926.451(b)(2): n * plank_width >= min_width (18 in);
+    - full planking, 1926.451(b)(1)(i)/(ii) (when ``frame_width``, the clear width between
+      the uprights, is given): open space = frame_width - n * plank_width <= max_open_space.
+      1 in is the rule (b)(1)(i); 9.5 in is allowed only where a wider space is shown to be
+      necessary and the platform is planked as fully as possible (b)(1)(ii) -- pass
+      max_open_space="9.5 in" if the project documents adopt that.
+
+    Returns the governing n, n by each rule, platform width, open space, the required and
+    provided capacity and ok flags. ok is False when no n fits within frame_width."""
+    net = plank_capacity - plank_weight
+    if net.magnitude <= 0:
+        raise ValueError("plank weight >= plank capacity")
+    n_cap = math.ceil(float((factor * max_intended_load + platform_self_weight) / net) - 1e-9)
     n_w = math.ceil(float(min_width / plank_width) - 1e-9)
-    n = max(n_cap, n_w, 1)
-    return {"planks": n, "by_capacity": n_cap, "by_width": n_w, "platform_width": (n * plank_width).to("inch"),
-            "platform_capacity": (n * plank_capacity).to("lbf"),
-            "required_capacity": (factor * max_intended_load).to("lbf")}
+    n_full = 0
+    if frame_width is not None:
+        n_full = math.ceil(float((frame_width - max_open_space) / plank_width) - 1e-9)
+    n = max(n_cap, n_w, n_full, 1)
+    req = factor * max_intended_load + platform_self_weight + n * plank_weight
+    out = {"planks": n, "by_capacity": n_cap, "by_width": n_w,
+           "platform_width": (n * plank_width).to("inch"),
+           "platform_capacity": (n * plank_capacity).to("lbf"),
+           "required_capacity": req.to("lbf"),
+           "capacity_ok": bool(n * plank_capacity >= req * (1 - 1e-12))}
+    if frame_width is not None:
+        n_max = math.floor(float(frame_width / plank_width) + 1e-9)
+        out.update(by_full_planking=n_full, max_planks_in_frame=n_max,
+                   open_space=(frame_width - n * plank_width).to("inch"),
+                   fits=bool(n <= n_max))
+    out["ok"] = out["capacity_ok"] and out.get("fits", True)
+    return out
+
+
+@strict(frame_width="inch", platform_width="inch", max_open_space="inch")
+def scaffold_open_space_check(frame_width, platform_width, max_open_space=Q_(1, "inch")) -> dict:
+    """1926.451(b)(1): each platform fully planked between the front uprights and the guardrail
+    supports. (i) space between adjacent units and between the platform and the uprights
+    <= 1 in; (ii) where a wider space is shown to be necessary, plank as fully as possible and
+    the remaining open space <= 9.5 in (pass max_open_space="9.5 in" when that applies)."""
+    gap = frame_width - platform_width
+    return {"open_space": gap.to("inch"), "limit": max_open_space.to("inch"),
+            "ok": bool(gap <= max_open_space * (1 + 1e-12))}
 
 
 @strict(face_length="ft", bay_length="ft")
