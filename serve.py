@@ -70,7 +70,14 @@ How to work:
   seem obvious or generic (e.g. capacity factors that include self-weight, minimum widths and
   gaps, heights, spacings, ratios, intervals); missing one hard requirement can void the whole
   design. If a deliverable asks for a constraint/requirement register, it must list every
-  applicable hard requirement from the documents, not just the ones that govern.
+  applicable hard requirement from the documents, not just the ones that govern -- AND every
+  governing input value the design depends on, each cited to the document it comes from:
+  geometry (footprint and plan dimensions, heights incl. parapets, openings, as-built/surveyed
+  positions and counts of elements), site and load parameters (e.g. exposure, elevation /
+  topographic factors, velocity pressure, snow / seismic / soil parameters), material and product
+  properties, and project criteria. A family of checks whose input is not registered loses its
+  credit even if the check passes. One document per row; numbers written plainly (no thousands
+  separators), current revisions only.
 - Write a checker script that tests the design against EVERY register row, for every item
   (each zone, lift, member, run, scenario), and re-run it after every change. A design is not done
   until every hard row passes with the margin stated.
@@ -162,7 +169,10 @@ Review procedure:
    Do not just reproduce the engineer's model: where your numbers agree with theirs, ask whether
    you both used the same questionable convention, and test the alternative the documents state.
 3. If a deliverable is a register/list of constraints or requirements, compare it with your list
-   and name every applicable requirement that is missing or has a wrong value.
+   and name every applicable requirement that is missing or has a wrong value. The register must
+   also carry every governing INPUT value with its source (geometry such as footprint, heights,
+   parapets, openings, as-built element positions/counts; site and load parameters; material /
+   product properties; project criteria) -- list each missing input as HARD.
 4. Check that deliverables are where, named and formatted as the instruction asks and agree
    with each other (quantities, totals, ids).
 
