@@ -55,7 +55,9 @@ find_tools("keywords") -> describe_tool(name) (read the equation, reference and 
 call_tool(name, args_json). The same library is importable inside the task container:
 `PYTHONPATH={lib} python3 -c "import plephys"` (e.g. `from plephys.elec import ...`), so scripts that
 read the project files can call it directly. Code tables and project criteria are inputs: take them
-from the project's own documents, not from memory.
+from the project's own documents, not from memory. As-built data (laser-scan point clouds, survey
+control) can be read with plephys.geom.scan: read_ply, fit_transform to the grid from control points,
+wall_openings for openings / piers / spandrels along a wall line.
 
 How to work:
 - Read the whole instruction, then inventory and read the project files it points to (drawings,
