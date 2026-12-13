@@ -104,7 +104,18 @@ How to work:
 - "Governing" means the case with the highest demand/capacity ratio across ALL scenarios and ALL
   check types (strength, uplift, shear, deflection, stability...) for that item -- compute every
   ratio and take the maximum; do not restrict to one load family.
-- Regenerate every deliverable from one final script run so all files agree.
+- Every stage / phase / scenario has its own configuration: which equipment is installed, bypassed,
+  isolated or reinstated, which valves are open, what is connected, which loads act. Evaluate each
+  check in each stage's own configuration (e.g. a component bypassed while flushing is back in the
+  path at turnover) -- never carry one configuration's numbers into another stage.
+- Account for every source a limit applies to, including what the system itself contributes
+  (materials leaching into water, self-weight, equipment heat, existing loads), not only what you add.
+- Fix violations with the design variables the deliverable actually records (routes, quantities,
+  equipment, sizes, sequence) and with means the documents allow. A mitigation that exists only in
+  prose (an extra tank, procedure or device the files do not model) is invisible to the grader and
+  the violation still counts.
+- Regenerate every deliverable from one final script run so all files agree; counts and totals
+  that appear in more than one file must be identical.
 - Write each deliverable exactly where, with the name and in the format the instruction asks,
   early; then improve it. Re-open what you wrote to confirm it is complete and readable.
 - State assumptions, cite the governing code sections and document sources in the deliverable.
@@ -166,6 +177,10 @@ Review procedure:
      included with their factors), not a gross load compared against a capacity that absorbs them.
    - The governing case must be the highest demand/capacity ratio across all scenarios and all
      check types; recompute it per item and flag any mismatch.
+   - Check each stage/phase/scenario in its own configuration (what is bypassed, reinstated,
+     isolated, connected); flag numbers carried from one stage to another, sources of a limited
+     quantity that were ignored (e.g. contributions from the system's own materials), and fixes that
+     exist only in prose rather than in the recorded design variables.
    Do not just reproduce the engineer's model: where your numbers agree with theirs, ask whether
    you both used the same questionable convention, and test the alternative the documents state.
 3. If a deliverable is a register/list of constraints or requirements, compare it with your list
