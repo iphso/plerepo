@@ -16,7 +16,9 @@ and watermark flags; OCR of scanned pages and images, marked ``[OCR]`` / ``DocTe
 ``ocr`` extra), :mod:`.ids` (document-number recognition), :mod:`.revision` (revision
 parsing/ordering, dates), :mod:`.inventory` (per-file identity + self-declared status),
 :mod:`.currency` (supersession evidence and resolution), :mod:`.clauses` (clause splitting,
-citation lookup, value verification), :mod:`.register` (row validation, de-duplication, I/O, search).
+citation lookup, value verification), :mod:`.register` (row validation, de-duplication, I/O, search), :mod:`.specs` (guide-specification editing:
+SpecsIntact ``.SEC`` reader with agency/unit tailoring, optional-block resolution, renumbering, stdlib ``.docx``
+writer/reader, issuability lint of unresolved brackets/blanks, approver codes, cross-references, citations).
 """
 
 from .clauses import ClauseIndex, Clause, LookupResult, index_document, lookup, parse_numbers, verify_value

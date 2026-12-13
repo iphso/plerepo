@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import datetime
 import os
 import pathlib
+import re
 import sys
 import tempfile
 from typing import Any
@@ -57,7 +59,10 @@ call_tool(name, args_json). The same library is importable inside the task conta
 read the project files can call it directly. Code tables and project criteria are inputs: take them
 from the project's own documents, not from memory. As-built data (laser-scan point clouds, survey
 control) can be read with plephys.geom.scan: read_ply, fit_transform to the grid from control points,
-wall_openings for openings / piers / spandrels along a wall line.
+wall_openings for openings / piers / spandrels along a wall line. Guide specifications (SpecsIntact
+.SEC) can be edited with plephys.docs.specs: read_sec (agency/unit tailoring, notes dropped, project
+numbering), drop_optional + renumber, write_docx / read_docx, and lint (unresolved [choices] and
+blanks, approver codes, cross-references to the project manual, forbidden citations).
 
 How to work:
 - Read the whole instruction, then inventory and read the project files it points to (drawings,
@@ -114,6 +119,20 @@ How to work:
   equipment, sizes, sequence) and with means the documents allow. A mitigation that exists only in
   prose (an extra tank, procedure or device the files do not model) is invisible to the grader and
   the violation still counts.
+- A hard limit cleared by a hair is not safe: the grader re-derives the quantity with its own run of
+  the documented method, and a small formulation difference flips a 0.1 % margin into a violation
+  that voids the item. Where your result sits within a few percent of a hard limit, either confirm
+  you implemented the documents' exact formulation, inputs and time base, or move a design variable
+  to gain margin -- a slightly costlier compliant design beats a cheaper non-compliant one.
+- When a requirement is relative to the best achievable design (e.g. "within 1 % of the optimum",
+  "lowest-cost permitted option"), enumerate the alternatives the documents allow with a script and
+  pick from the full search; check every candidate's eligibility against every rule (permitted
+  types/methods for that location, clearances, end/terminal conditions) before ranking by cost.
+- Specification / document-editing deliverables are read literally: no unresolved [choice] or
+  _____ blank, no editor notes, cross-references only to sections in the project manual with their
+  exact titles, codes the documents require (e.g. approver codes after G), no citations the
+  project forbids; and every project requirement that applies to a section must appear in it as
+  an explicit, checkable statement with the governing value.
 - Regenerate every deliverable from one final script run so all files agree; counts and totals
   that appear in more than one file must be identical.
 - Write each deliverable exactly where, with the name and in the format the instruction asks,
@@ -181,6 +200,13 @@ Review procedure:
      isolated, connected); flag numbers carried from one stage to another, sources of a limited
      quantity that were ignored (e.g. contributions from the system's own materials), and fixes that
      exist only in prose rather than in the recorded design variables.
+   - Flag (HARD) any hard limit the design clears by less than a few percent where your own
+     re-derivation or a plausible reading of the documented method would put it over; and any
+     choice that a requirement ties to the best/lowest-cost permitted alternative without a full
+     search of the alternatives (check each candidate's eligibility rules yourself).
+   - For specification/document deliverables: every unresolved [choice] or blank, editor note,
+     cross-reference outside the project manual, missing required code, forbidden citation, and
+     every applicable project requirement not stated in the section with its value is HARD.
    Do not just reproduce the engineer's model: where your numbers agree with theirs, ask whether
    you both used the same questionable convention, and test the alternative the documents state.
 3. If a deliverable is a register/list of constraints or requirements, compare it with your list
@@ -290,6 +316,24 @@ def parse(stream: pathlib.Path) -> dict[str, Any]:
     return out
 
 
+LIMIT_RE = re.compile(r"limit\b.*?resets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*\(UTC\)", re.I | re.S)
+
+
+def limit_reset_wait(text: str | None, now: datetime.datetime | None = None) -> float | None:
+    """Seconds until a usage limit resets, from a message like 'resets 8:20pm (UTC)'."""
+    m = LIMIT_RE.search(text or "")
+    if not m:
+        return None
+    hour, minute = int(m.group(1)) % 12 if m.group(3) else int(m.group(1)), int(m.group(2) or 0)
+    if (m.group(3) or "").lower() == "pm":
+        hour += 12
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    reset = now.replace(hour=hour % 24, minute=minute, second=0, microsecond=0)
+    if reset <= now:
+        reset += datetime.timedelta(days=1)
+    return (reset - now).total_seconds() + 60
+
+
 def minutes(session: taskbridge.Session, stop_before: float) -> str:
     left = session.time_left()
     return "unlimited" if left is None else str(max(1, int((left - stop_before) // 60)))
@@ -317,7 +361,8 @@ class Runner:
                   label: str, tools_off: list[str], keep_answer: bool = True) -> dict[str, Any]:
         """One Claude Code session (resuming `sid` if given), retried/resumed on errors."""
         r: dict[str, Any] = {}
-        for attempt in range(MAX_RUNS):
+        attempt = 0
+        while attempt < MAX_RUNS:
             left = self.session.time_left()
             if left is not None and left < stop_before + 120:
                 break
@@ -357,10 +402,22 @@ class Runner:
             if not r["is_error"] and r["result"] is not None:
                 break
             left = self.session.time_left()
+            wait = limit_reset_wait(r["result"] if isinstance(r["result"], str) else None)
+            if wait is not None:        # usage limit: sleep until it resets, then resume
+                if left is not None and left < stop_before + wait + 300:
+                    await self.session.log(f"claude {label}: usage limit resets in {wait:.0f} s, "
+                                           "after the time budget; stopping")
+                    break
+                await self.session.log(f"claude {label}: usage limit, waiting {wait:.0f} s")
+                await asyncio.sleep(wait)
+                if sid:
+                    prompt = RESUME
+                continue
             if not sid or (left is not None and left < stop_before + BACKOFF_SEC + 300):
                 break
             await asyncio.sleep(BACKOFF_SEC * (attempt + 1) if r["tools"] == 0 else 10)
             prompt = RESUME
+            attempt += 1
         return r
 
     def usage(self) -> dict[str, int]:
