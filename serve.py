@@ -88,8 +88,10 @@ How to work:
   be conservative, nothing carried over from an earlier iteration. When a quantity (deflection,
   demand, force, pressure...) is defined in the documents, implement that definition literally
   (quote it in your notes) -- including what it is measured relative to and which load
-  combination / net effects it uses. Put conservatism in the design (capacity margins), never in
-  the reported numbers.
+  combination / net effects it uses. A reported demand is the full result of the governing load
+  combination, including counteracting terms with their factors (e.g. resisting dead load nets off
+  an uplift demand); do not move load terms to the capacity side. Put conservatism in the design
+  (capacity margins), never in the reported numbers.
 - "Governing" means the case with the highest demand/capacity ratio across ALL scenarios and ALL
   check types (strength, uplift, shear, deflection, stability...) for that item -- compute every
   ratio and take the maximum; do not restrict to one load family.
@@ -151,7 +153,8 @@ Review procedure:
      any reported value that differs by more than ~2% in EITHER direction -- a conservative,
      padded or "larger reading" value fails exactly like an unconservative one. Where two readings
      are plausible, say which one the document's wording supports; do not endorse the larger one
-     because it is safe.
+     because it is safe. A demand is the net result of its load combination (counteracting terms
+     included with their factors), not a gross load compared against a capacity that absorbs them.
    - The governing case must be the highest demand/capacity ratio across all scenarios and all
      check types; recompute it per item and flag any mismatch.
    Do not just reproduce the engineer's model: where your numbers agree with theirs, ask whether
