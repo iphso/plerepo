@@ -13,6 +13,8 @@
                     MST, rectilinear Steiner heuristic, trunk-and-branch service of rows.
 - ``geom.site``     2D site planning with shapely: setbacks, buffers, buildable area, coverage,
                     distance checks, line of sight, rectangle placement, nearest feature.
+- ``geom.scan``     laser-scan point clouds: PLY reader, control-point registration to the grid,
+                    wall openings / piers / spandrels along a wall line, wall-line detection.
 - ``geom.noise``    ISO 9613-2 outdoor sound propagation and simple screening models.
 
 Coordinates are plain numbers with an explicit ``unit`` argument naming their length unit.
