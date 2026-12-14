@@ -9,6 +9,9 @@
                     including a site-layout model writer (buildings as extruded footprints).
 - ``geom.clash``    3D clash detection: AABB / OBB / capsule / swept rectangular segments with
                     hard-overlap tolerance and clearance (soft) checks; clash report.
+- ``geom.overhead`` overhead-services code check: clear height, stacked-pathway access headroom,
+                    sprinkler clear space / obstruction / wide-obstruction, power-telecom separation,
+                    PDU dedicated space, per-service connectivity and entry reach.
 - ``geom.route``    orthogonal routing (Hanan-grid A* with bend and level-change penalties),
                     MST, rectilinear Steiner heuristic, trunk-and-branch service of rows.
 - ``geom.site``     2D site planning with shapely: setbacks, buffers, buildable area, coverage,

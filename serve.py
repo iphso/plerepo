@@ -62,7 +62,12 @@ control) can be read with plephys.geom.scan: read_ply, fit_transform to the grid
 wall_openings for openings / piers / spandrels along a wall line. Guide specifications (SpecsIntact
 .SEC) can be edited with plephys.docs.specs: read_sec (agency/unit tailoring, notes dropped, project
 numbering), drop_optional + renumber, write_docx / read_docx, and lint (unresolved [choices] and
-blanks, approver codes, cross-references to the project manual, forbidden citations).
+blanks, approver codes, cross-references to the project manual, forbidden citations). Routed
+services (tray, busway, pipe, duct) can be checked with plephys.geom.clash.clash_report (solid
+clashes) AND plephys.geom.overhead.overhead_check (clear height under every overhead element
+incl. sprinkler heads, access headroom between stacked pathways, sprinkler clear space /
+obstruction / wide-obstruction rules, power-telecom separation, PDU dedicated space, one connected
+network per service reaching its drawn entry point).
 
 How to work:
 - Read the whole instruction, then inventory and read the project files it points to (drawings,
@@ -124,6 +129,11 @@ How to work:
   that voids the item. Where your result sits within a few percent of a hard limit, either confirm
   you implemented the documents' exact formulation, inputs and time base, or move a design variable
   to gain margin -- a slightly costlier compliant design beats a cheaper non-compliant one.
+- A constraint list in the instruction may summarize; the standards it cites still apply in
+  full (e.g. access space between stacked pathways, clearances under every element the rule
+  names). Read the cited clauses and add their requirements to the register and the checker.
+  Points the design must connect to (service entries, taps, tie-ins) are taken from the drawings
+  exactly; verify each network actually reaches them.
 - Never drop records from a data set the documents give (weather hours, readings, schedule rows)
   because a field is missing: derive the field the way the documents or standard practice allow
   (e.g. wet bulb from dry bulb and dew point / RH with the psychrometric routines) and say so.
