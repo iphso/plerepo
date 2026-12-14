@@ -124,6 +124,10 @@ How to work:
   that voids the item. Where your result sits within a few percent of a hard limit, either confirm
   you implemented the documents' exact formulation, inputs and time base, or move a design variable
   to gain margin -- a slightly costlier compliant design beats a cheaper non-compliant one.
+- Never drop records from a data set the documents give (weather hours, readings, schedule rows)
+  because a field is missing: derive the field the way the documents or standard practice allow
+  (e.g. wet bulb from dry bulb and dew point / RH with the psychrometric routines) and say so.
+  Dropping records changes every annual total and the grader's re-run keeps them.
 - When a requirement is relative to the best achievable design (e.g. "within 1 % of the optimum",
   "lowest-cost permitted option"), enumerate the alternatives the documents allow with a script and
   pick from the full search; check every candidate's eligibility against every rule (permitted
@@ -131,7 +135,8 @@ How to work:
 - Specification / document-editing deliverables are read literally: no unresolved [choice] or
   _____ blank, no editor notes, cross-references only to sections in the project manual with their
   exact titles, codes the documents require (e.g. approver codes after G), no citations the
-  project forbids; and every project requirement that applies to a section must appear in it as
+  project forbids; text for work, products or studies the scope excludes or assigns to others
+  (other task orders, contracts, owner-furnished items) deleted or stated as excluded; and every project requirement that applies to a section must appear in it as
   an explicit, checkable statement with the governing value.
 - Regenerate every deliverable from one final script run so all files agree; counts and totals
   that appear in more than one file must be identical.
