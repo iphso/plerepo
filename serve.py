@@ -111,6 +111,15 @@ How to work:
 - Write a checker script that tests the design against EVERY register row, for every item
   (each zone, lift, member, run, scenario), and re-run it after every change. A design is not done
   until every hard row passes with the margin stated.
+- Check every outflow (discharge to sewer / storm, effluent, exhaust, runoff, haul-off) against
+  EVERY limit of the permit or local rule, constituent by constituent -- including what the process
+  picks up from the system itself (metals dissolved from copper / galvanized / steel by cleaning or
+  rinse water, residues, solids), using the documents' pickup / leach / concentration data; treat,
+  dilute, re-route or haul any stream over a limit.
+- Items under a special condition (damp / wet / outdoor, fire-rated, emergency / life-safety,
+  hazardous, seismic, accessible) take that condition's own product, listing, assembly, cover,
+  spacing and separation rules from the specs and codes: list the conditions per item and apply
+  each rule to every item it touches before counting or pricing.
 - When a deliverable declares a governing case / scenario / combination / check per item, compute
   it from your checker output: the case with the highest utilisation (demand / capacity) over all
   checks for that item, across every scenario the task defines -- never the one assumed to dominate.
