@@ -232,7 +232,8 @@ def _gm(name, pat):
 
 def clash_report(elements: list[dict], unit: str, tolerance="2 mm", clearance=0,
                  rules: list[dict] | None = None, skip_same_group: bool = False,
-                 only_groups: list | None = None, max_results: int = 10000) -> dict:
+                 only_groups: list | None = None, max_results: int = 10000,
+                 allow_self_overlap: bool = False) -> dict:
     """Clash detection over a list of elements (see make_solid for the element dicts).
 
     unit: coordinate unit of the element dicts ("mm", "m", "ft").
@@ -244,7 +245,11 @@ def clash_report(elements: list[dict], unit: str, tolerance="2 mm", clearance=0,
       {"a": "pipe*", "b": "pdu_zone*", "forbid": true}                     any contact (dist == 0 incl.
                                                                            touching) is a violation
       {"a": "x", "b": "y", "ignore": true}                                 skip the pair entirely
-    skip_same_group: ignore pairs within one group (e.g. consecutive segments of one service).
+    skip_same_group: skip CLEARANCE checks within one group (e.g. the segments of one service);
+      a same-group pair that OVERLAPS by more than ``tolerance`` is still reported, in "self"
+      (and makes ok False unless allow_self_overlap): model clash gates count every overlapping pair
+      of solids, including two segments of one run that overlap at a bend or tee. Build runs with
+      polyline_to_segments(joints="butt") so consecutive segments touch instead of overlapping.
     only_groups: if given, only pairs with at least one element in these groups are checked
       (e.g. new services against the background model).
     Returns {"hard": [...], "clearance": [...], "pairs_checked": n, "ok": bool} with each item
@@ -273,7 +278,7 @@ def clash_report(elements: list[dict], unit: str, tolerance="2 mm", clearance=0,
         boxes.append((lo - max_need / 2, hi + max_need / 2))
     order = sorted(range(len(sols)), key=lambda i: boxes[i][0][0])
     active: list[int] = []
-    hard, soft = [], []
+    hard, soft, selfov = [], [], []
     n = 0
     only = set(only_groups) if only_groups else None
 
@@ -288,13 +293,21 @@ def clash_report(elements: list[dict], unit: str, tolerance="2 mm", clearance=0,
         active = [j for j in active if boxes[j][1][0] >= lo_i[0]]
         for j in active:
             a, b = sols[j], sols[i]
-            if skip_same_group and a.group and a.group == b.group:
-                continue
+            same = bool(skip_same_group and a.group and a.group == b.group)
             if only is not None and a.group not in only and b.group not in only:
                 continue
             blo, bhi = boxes[i]
             alo, ahi = boxes[j]
             if np.any(alo > bhi) or np.any(blo > ahi):
+                continue
+            if same:
+                alo2, ahi2 = a.aabb()
+                blo2, bhi2 = b.aabb()
+                if np.all(np.minimum(ahi2, bhi2) - np.maximum(alo2, blo2) > tol):
+                    ov = _overlap(a, b)
+                    if ov > tol:
+                        selfov.append({"a": a.id, "b": b.id, "group_a": a.group, "group_b": b.group,
+                                       "overlap": Q_(ov, u)})
                 continue
             q = rule_for(a.group, b.group)
             if q and q.get("ignore"):
@@ -328,30 +341,97 @@ def clash_report(elements: list[dict], unit: str, tolerance="2 mm", clearance=0,
             if len(hard) + len(soft) >= max_results:
                 break
         active.append(i)
-    return {"hard": hard, "clearance": soft, "pairs_checked": n, "ok": not hard and not soft,
-            "n_hard": len(hard), "n_clearance": len(soft)}
+    return {"hard": hard, "clearance": soft, "self": selfov, "pairs_checked": n,
+            "ok": not hard and not soft and (allow_self_overlap or not selfov),
+            "n_hard": len(hard), "n_clearance": len(soft), "n_self": len(selfov)}
+
+
+def _half_along(el: dict, v) -> float:
+    """Half-extent of a segment / cylinder element's cross-section along direction v."""
+    p0, p1 = np.asarray(el["p0"], float), np.asarray(el["p1"], float)
+    _, side, up = _frame_along(p1 - p0)
+    if "diameter" in el:
+        w = h = float(el["diameter"])
+    else:
+        w, h = float(el["width"]), float(el["height"])
+    v = np.asarray(v, float)
+    return abs(v @ side) * w / 2 + abs(v @ up) * h / 2
 
 
 def polyline_to_segments(points: list, width: float, height: float, group: str = "",
                          id_prefix: str = "seg", shape: str = "segment", pad: float = 0.0,
-                         extend_ends: bool = True) -> list[dict]:
+                         joints: str = "butt", extend_ends: bool | None = None) -> list[dict]:
     """Turn a service centreline polyline [[x,y,z],...] into swept segment elements for
     clash_report (shape "segment" w x h, or "cylinder" with diameter = width).
 
-    extend_ends: lengthen each segment by half its cross-section at both ends so consecutive
-    segments overlap through the corner (no gap at bends), as modelled runs usually are. Use
-    skip_same_group=True in clash_report so a run's own joints are not clashes."""
+    joints (how consecutive segments meet at a bend):
+      "butt"    (default) the outgoing segment owns the corner: it starts half the incoming
+                segment's cross-section back from the corner point, and the incoming segment stops
+                on the outgoing one's side face. Consecutive segments TOUCH and never overlap, so a
+                checker that counts every overlap > tolerance between ANY two solids -- including
+                two segments of the same run, as model clash gates do -- finds no self-clash, and the
+                corner is still closed (no gap). Straight continuations simply abut.
+      "overlap" both segments run through the corner (each lengthened by half its cross-section):
+                the corner overlaps by ~half the width -- a HARD clash under such a gate.
+      "centre"  segments end exactly at the centreline points (corner notch overlaps too).
+    p0 / p1 of each returned element ARE the solid's end faces: model the IFC segment with exactly
+    these end points and cross-section. Each element also carries "axis_p0"/"axis_p1" (the
+    centreline points it came from). A branch (tee) must likewise stop on the main's side face:
+    end it half the main's cross-section short of the main's centreline.
+    pad (e.g. insulation) grows the cross-section; butt joints are sized on the padded section, so
+    the insulated envelopes touch at a bend and the bare bodies stand ``pad`` apart."""
+    if extend_ends is not None:                     # backwards compatibility
+        joints = "overlap" if extend_ends else "centre"
+    if joints not in ("butt", "overlap", "centre"):
+        raise ValueError("joints must be 'butt', 'overlap' or 'centre'")
+    pts = [np.asarray(p, float) for p in points]
     out = []
-    for k in range(len(points) - 1):
-        el = {"shape": shape, "p0": list(points[k]), "p1": list(points[k + 1]), "group": group,
-              "id": f"{id_prefix}{k + 1}", "pad": pad}
+    for k in range(len(pts) - 1):
+        el = {"shape": shape, "p0": pts[k].tolist(), "p1": pts[k + 1].tolist(), "group": group,
+              "id": f"{id_prefix}{k + 1}", "pad": pad,
+              "axis_p0": pts[k].tolist(), "axis_p1": pts[k + 1].tolist()}
         if shape == "cylinder":
             el["diameter"] = width
-            ext = width / 2
         else:
             el["width"], el["height"] = width, height
-            ext = max(width, height) / 2
-        if extend_ends and shape != "capsule":
-            el["extend"] = ext
+        if np.linalg.norm(pts[k + 1] - pts[k]) < 1e-12:
+            raise ValueError(f"polyline point {k + 1} repeats point {k}")
         out.append(el)
+    if joints == "overlap" and shape != "capsule":
+        for el in out:
+            el["extend"] = width / 2 if shape == "cylinder" else max(width, height) / 2
+        return out
+    if joints == "centre" or shape == "capsule":
+        return out
+    padded = []
+    for el in out:
+        q = dict(el)
+        if "diameter" in q:
+            q["diameter"] = q["diameter"] + 2 * pad
+        else:
+            q["width"], q["height"] = q["width"] + 2 * pad, q["height"] + 2 * pad
+        padded.append(q)
+    starts = [np.asarray(e["p0"], float) for e in out]
+    ends = [np.asarray(e["p1"], float) for e in out]
+    for k in range(1, len(out)):
+        P = pts[k]
+        da = (pts[k] - pts[k - 1]) / np.linalg.norm(pts[k] - pts[k - 1])
+        db = (pts[k + 1] - pts[k]) / np.linalg.norm(pts[k + 1] - pts[k])
+        if abs(da @ db) > 1 - 1e-9:
+            if da @ db < 0:
+                raise ValueError(f"polyline reverses on itself at point {k}")
+            continue                                  # straight continuation: faces abut at P
+        if abs(da @ db) > 1e-9:
+            raise ValueError(f"butt joints need perpendicular bends (point {k}); use joints='overlap'")
+        a = _half_along(padded[k], da)                # outgoing's half-size along incoming dir
+        b = _half_along(padded[k - 1], db)            # incoming's half-size along outgoing dir
+        ends[k - 1] = P - da * a
+        starts[k] = P - db * b
+    for k, el in enumerate(out):
+        v = ends[k] - starts[k]
+        if v @ (pts[k + 1] - pts[k]) <= 1e-9:
+            raise ValueError(f"segment {el['id']} is shorter than the bends' cross-sections")
+        el["p0"], el["p1"] = starts[k].tolist(), ends[k].tolist()
+        if pad:
+            el["extend"] = -pad                       # pad grows the cross-section, not the length
     return out

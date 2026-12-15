@@ -1,3 +1,4 @@
+import pytest
 from plephys.geom.overhead import overhead_check
 
 
@@ -47,3 +48,42 @@ def test_wide_obstruction_needs_head_beneath():
     els.append(B("SPK2", "sprinkler", [0, 0, 2600], [20, 20, 2650]))
     r = overhead_check(els, "mm")
     assert "wide_obstruction" not in r["by_rule"]
+
+
+def test_butt_joints_no_self_overlap_in_written_ifc(tmp_path):
+    pytest.importorskip("ifcopenshell")
+    from plephys.geom.clash import clash_report, polyline_to_segments
+    from plephys.geom.ifc import IfcModelBuilder
+    from plephys.geom.overhead import ifc_overhead_elements, overhead_check
+    pts = [[0, 0, 2800], [5000, 0, 2800], [5000, 4000, 2800], [5000, 4000, 3200], [8000, 4000, 3200]]
+    for joints, expect in (("butt", 0), ("overlap", 3)):
+        segs = polyline_to_segments(pts, 300, 100, group="CT-1", joints=joints)
+        rep = clash_report(segs, "mm", skip_same_group=True)
+        assert rep["n_self"] == expect and rep["ok"] == (expect == 0)
+        b = IfcModelBuilder(length_unit="mm", deterministic_seed="t")
+        for k, s in enumerate(segs):
+            p0, p1 = s["p0"], s["p1"]
+            if joints == "overlap":            # what a modeller does: run through the corner
+                import numpy as np
+                d = np.subtract(p1, p0) / np.linalg.norm(np.subtract(p1, p0))
+                p0, p1 = (np.array(p0) - d * s["extend"]).tolist(), (np.array(p1) + d * s["extend"]).tolist()
+            b.add_segment("IfcCableCarrierSegment", f"CT-1-{k + 1:02d}", p0, p1, width=300, height=100)
+        b.add_box("IfcColumn", "C1", 2000, 0, 0, 400, 400, 3000)     # tray runs through it
+        path = b.write(str(tmp_path / f"{joints}.ifc"))
+        els = ifc_overhead_elements(path)
+        assert {e["service"] for e in els if e["kind"] == "tray"} == {"CT-1"}
+        r = overhead_check(els, "mm", stack_headroom="0 mm", clear_height="2600 mm")
+        assert r["by_rule"].get("joint_overlap", 0) == expect
+        assert r["by_rule"]["hard_clash"] == 1                         # the column
+        assert r["networks"]["CT-1"]["components"] == 1                 # butt joints stay connected
+
+
+def test_butt_joints_pad_and_errors():
+    from plephys.geom.clash import clash_report, polyline_to_segments
+    segs = polyline_to_segments([[0, 0, 0], [3000, 0, 0], [3000, 2000, 0]], 114.3, 114.3, shape="cylinder",
+                                pad=25.4, group="CHW")
+    assert segs[0]["p1"][0] == pytest.approx(3000 - 114.3 / 2 - 25.4)
+    assert segs[1]["p0"][1] == pytest.approx(-114.3 / 2 - 25.4)
+    assert clash_report(segs, "mm")["n_hard"] == 0                      # insulated envelopes touch
+    with pytest.raises(ValueError):
+        polyline_to_segments([[0, 0, 0], [100, 0, 0], [100, 500, 0]], 300, 100)   # too short for the bend

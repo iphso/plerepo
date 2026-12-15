@@ -67,7 +67,12 @@ services (tray, busway, pipe, duct) can be checked with plephys.geom.clash.clash
 clashes) AND plephys.geom.overhead.overhead_check (clear height under every overhead element
 incl. sprinkler heads, access headroom between stacked pathways, sprinkler clear space /
 obstruction / wide-obstruction rules, power-telecom separation, PDU dedicated space, one connected
-network per service reaching its drawn entry point).
+network per service reaching its drawn entry point, and hard clashes between ANY two solids incl.
+two segments of one run). Model clash gates count every pair of solids overlapping > tolerance,
+also consecutive segments of one service at a bend or tee: segments must butt (end on the other's
+face), never run through the corner -- build runs with polyline_to_segments(joints="butt") and
+write the IFC with exactly those end points. Run the final check on the WRITTEN model
+(overhead_check(ifc_overhead_elements("model.ifc"))), not on the script's own element lists.
 
 How to work:
 - Read the whole instruction, then inventory and read the project files it points to (drawings,

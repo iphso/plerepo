@@ -27,8 +27,17 @@ Rules checked by :func:`overhead_check` (each can be switched off or re-valued):
 - separation       tray vs busway (power vs telecom) separated by >= ``power_telecom_gap`` on at least
                    one axis.
 - pdu_space        no pipe inside the dedicated space: PDU footprint extruded ``pdu_space`` above it.
+- hard_clash       any two elements whose boxes overlap by more than ``clash_tolerance`` on every
+                   axis (the model clash gate: "one solid overlapping another by > 2 mm")
+- joint_overlap    the same, between two pathway elements of ONE service: segments that meet at a
+                   bend or tee must touch, not overlap (each segment ends on the other's face) --
+                   clash gates count these pairs too. Build runs with
+                   plephys.geom.clash.polyline_to_segments(joints="butt").
 - connectivity     each service's elements form one connected network (gaps <= ``joint_tolerance``) and
                    one element lies within ``entry_reach`` of that service's entry point.
+
+:func:`ifc_overhead_elements` reads these element dicts back from a written IFC file (world
+bounding boxes of the real geometry), so the check runs on the delivered model.
 
 Returns {"ok", "violations": [{"rule", "id", "other", "detail"}], "by_rule": {rule: n}, "networks": ...}.
 Every threshold is an input: take the values from the project documents.
@@ -40,7 +49,7 @@ import numpy as np
 
 from ._common import L, length_unit
 
-__all__ = ["overhead_check"]
+__all__ = ["overhead_check", "ifc_overhead_elements"]
 
 PATHWAYS = {"tray", "busway", "pipe", "duct"}
 FLOOR_EQUIPMENT = {"pdu", "rack", "crah", "column", "containment", "wall", "floor", "door", "cabinet"}
@@ -82,9 +91,12 @@ def overhead_check(elements: list, unit: str = "mm", *, clear_height="2600 mm", 
                    obstruction_factor: float = 3.0, obstruction_cap="610 mm", wide_width="1200 mm",
                    power_telecom_gap="300 mm", pdu_space="1800 mm", entries: dict | None = None,
                    entry_reach="2500 mm", joint_tolerance="2 mm", power_kinds=("busway",),
-                   telecom_kinds=("tray",), max_per_rule: int = 200) -> dict:
+                   telecom_kinds=("tray",), clash_tolerance="2 mm", max_per_rule: int = 200) -> dict:
     """Check overhead services against clearance / access / sprinkler / separation / connectivity
-    rules (see module docstring). entries: {service: [x, y] or [x, y, z]} service entry points."""
+    rules (see module docstring). entries: {service: [x, y] or [x, y, z]} service entry points.
+    clash_tolerance: None disables hard_clash / joint_overlap. Pass EVERY modelled element (the
+    background too: racks, columns, heads, containment, supports), read back from the written
+    model where possible (plephys.geom.ifc.ifc_bboxes), not from the script's own lists."""
     u = length_unit(unit)
     H = L(clear_height, u, "clear_height")
     SH = L(stack_headroom, u, "stack_headroom")
@@ -97,6 +109,7 @@ def overhead_check(elements: list, unit: str = "mm", *, clear_height="2600 mm", 
     PS = L(pdu_space, u, "pdu_space")
     ER = L(entry_reach, u, "entry_reach")
     JT = L(joint_tolerance, u, "joint_tolerance")
+    CT = None if clash_tolerance is None else L(clash_tolerance, u, "clash_tolerance")
 
     els = []
     for i, e in enumerate(elements):
@@ -114,6 +127,20 @@ def overhead_check(elements: list, unit: str = "mm", *, clear_height="2600 mm", 
     heads = [e for e in els if e["kind"] == "sprinkler"]
     paths = [e for e in els if e["kind"] in PATHWAYS]
     overhead = [e for e in els if e["kind"] not in FLOOR_EQUIPMENT]
+
+    # hard clashes (AABB overlap on every axis > tolerance), same-service joints reported apart
+    if CT is not None and len(els) > 1:
+        lo_all = np.array([e["box"][0] for e in els])
+        hi_all = np.array([e["box"][1] for e in els])
+        for i in range(len(els) - 1):
+            ov = (np.minimum(hi_all[i], hi_all[i + 1:]) - np.maximum(lo_all[i], lo_all[i + 1:])).min(1)
+            for j in np.nonzero(ov > CT + 1e-9)[0]:
+                a, b = els[i], els[i + 1 + j]
+                same = (a["kind"] in PATHWAYS and b["kind"] in PATHWAYS and a["service"]
+                        and a["service"] == b["service"])
+                add("joint_overlap" if same else "hard_clash", a["id"], b["id"],
+                    f"overlap {ov[j]:.1f} {unit} > {CT:g}" + (" (same service: end one segment on the "
+                                                               "other's face)" if same else ""))
 
     # clear height
     if H > 0:
@@ -235,3 +262,60 @@ def overhead_check(elements: list, unit: str = "mm", *, clear_height="2600 mm", 
         if s not in nets:
             add("entry", s, None, "no segments for this service")
     return {"ok": not out, "violations": out, "by_rule": counts, "networks": nets, "unit": unit}
+
+
+IFC_KINDS = {
+    "IfcCableCarrierSegment": "tray", "IfcCableSegment": "busway", "IfcPipeSegment": "pipe",
+    "IfcDuctSegment": "duct", "IfcFireSuppressionTerminal": "sprinkler", "IfcFurniture": "rack",
+    "IfcColumn": "column", "IfcUnitaryEquipment": "crah", "IfcElectricDistributionBoard": "pdu",
+    "IfcDoor": "door", "IfcWall": "wall", "IfcCovering": "floor", "IfcSlab": "floor",
+    "IfcElementAssembly": "support", "IfcCableCarrierFitting": "tray", "IfcCableFitting": "busway",
+    "IfcPipeFitting": "pipe", "IfcDuctFitting": "duct",
+}
+
+
+def ifc_overhead_elements(src, kinds: dict | None = None, service=None, floor_z: float = 0.0,
+                          exclude: list | None = None) -> list[dict]:
+    """Element dicts for :func:`overhead_check` read from an IFC model (path or ifcopenshell file):
+    world AABBs of the tessellated geometry in the model's length unit, z shifted by -floor_z.
+
+    kind: from the IFC class (IFC_KINDS, overridable with ``kinds`` {class or ObjectType
+    substring: kind}); IfcBuildingElementProxy / anything unmapped whose ObjectType or Name
+    contains "contain" -> "containment", "support"/"hanger" -> "support", else the class name.
+    service: callable(element dict with "name", "tag", "group") -> service id; default the Name
+    with a trailing "-<number>" stripped (CT-1-03 -> CT-1), else the Tag."""
+    import re
+    from .ifc import _open, ifc_bboxes
+    f = _open(src)
+    km = dict(IFC_KINDS)
+    km.update(kinds or {})
+    out = []
+    for b in ifc_bboxes(f, exclude=exclude or ["IfcOpeningElement", "IfcSpace", "IfcVirtualElement"]):
+        el = f.by_guid(b["id"])
+        otype = (getattr(el, "ObjectType", None) or "")
+        name = b.get("name") or ""
+        cls = b["group"]
+        kind = None
+        for k, v in (kinds or {}).items():
+            if k not in IFC_KINDS and k.lower() in (otype + " " + name).lower():
+                kind = v
+        if kind is None:
+            text = (otype + " " + name).lower()
+            if "support" in text or "hanger" in text:
+                kind = "support"
+            elif cls in km:
+                kind = km[cls]
+            elif "contain" in text:
+                kind = "containment"
+            else:
+                kind = cls
+        tag = getattr(el, "Tag", None) or ""
+        d = {"id": name or b["id"], "guid": b["id"], "kind": kind, "group": cls, "name": name, "tag": tag,
+             "min": [b["min"][0], b["min"][1], b["min"][2] - floor_z],
+             "max": [b["max"][0], b["max"][1], b["max"][2] - floor_z]}
+        if service is not None:
+            d["service"] = service(d)
+        elif kind in PATHWAYS:
+            d["service"] = re.sub(r"[-_ ]?\d+$", "", name) if name else tag
+        out.append(d)
+    return out
