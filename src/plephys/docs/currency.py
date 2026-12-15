@@ -663,6 +663,11 @@ class Corpus:
             cands = [r for r in self.records if r.doc_id and _ck(r.doc_id) == k]
             if not cands:
                 cands = [r for r in self.records if any(_ids.compact(a) == k for a in r.alt_ids)]
+            if not cands and re.search(r"\d$", doc.strip()):
+                # a part named for a document of its sections: '29 CFR 1926' -> '29 CFR 1926.650'
+                pre = re.sub(r"\s+", " ", doc.strip()).upper() + "."
+                cands = [r for r in self.records if r.doc_id and
+                         re.sub(r"\s+", " ", r.doc_id.strip()).upper().startswith(pre)]
             if not cands and len(k) >= 4:
                 cands = [r for r in self.records if r.doc_id and _ids.compact(r.doc_id).startswith(k)
                          and len(_ids.compact(r.doc_id)) - len(k) <= 2 and not
@@ -1009,6 +1014,15 @@ class Corpus:
                 break
         if not out:
             out = self.match(None, rv, title=text)
+        if not out and refs:
+            # an id the corpus does not know (e.g. a number printed only inside the file): match the title
+            rest = text
+            for r in sorted(refs, key=lambda x: -x.start):
+                rest = rest[:r.start] + " " + rest[r.end:]
+            if m:
+                rest = rest.replace(m.group(0), " ")
+            if len(_ids.title_words(rest)) >= 2:
+                out = self.match(None, rv, title=rest)
         if not out and rv.scheme != "none":
             # the revision named is not in the corpus: return the family so the caller can see that
             for r in refs:

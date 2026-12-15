@@ -201,6 +201,9 @@ def test_value_verification_units_and_identifiers():
     assert not verify_value(t, "501").ok        # digits of a document number are not values
     assert verify_value(t, "3 %").ok and verify_value(t, ["97 F", "3 percent"]).ok
     assert verify_value("feeders XHHW-2", "XHHW-2").ok
+    d = "Study date 2026-09-15. Duration 15 months; midpoint 2027-08-18."
+    assert verify_value(d, "2026-09-15").ok and verify_value(d, "2027-08-18; 15").ok
+    assert not verify_value(d, "2026-09-16").ok and not verify_value(d, "2027-08-18; 16").ok
     assert [n.value for n in parse_numbers("1-1/2 in and 2,500 sq ft")][:2] == [1.5, 2500.0]
 
 
@@ -237,6 +240,17 @@ def test_register_validation(corpus):
 def test_row_caps_warn(corpus):
     rc = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1, 4.2, 4.3, 5.1", "")], corpus).checks[0]
     assert rc.verdict == "warn" and any("clauses" in w for w in rc.warnings)
+
+
+def test_register_coverage_lists_uncited_requirements(corpus):
+    from plephys.docs import register_coverage
+    full = register_coverage([], corpus)
+    assert full and all(set(x) >= {"document", "clause", "text"} for x in full)
+    crit = [x for x in full if "S-CRIT-01" in x["document"]]
+    assert crit and not any("Rev 2" in x["document"] for x in full)       # superseded revision skipped
+    cited = register_coverage([RegisterRow("S-CRIT-01 Rev 3", c["clause"], "") for c in crit], corpus)
+    assert not [x for x in cited if "S-CRIT-01" in x["document"]]
+    assert all(x["numbers"] for x in register_coverage([], corpus, numbers_only=True))
 
 
 def test_thousands_separator_is_wrong(corpus, tmp_path):

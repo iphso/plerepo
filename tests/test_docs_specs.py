@@ -72,3 +72,19 @@ def test_submittal_code_flag():
     rep = specs.lint(["Luminaires; G", "Drivers; G, AE", "Layout; G, AE; S"], agency="ARMY",
                      require_skeleton=False)
     assert [i.paragraph for i in rep.issues if i.kind == "submittal-code"] == [0]
+
+
+def test_references_listed_vs_cited():
+    from plephys.docs.specs import lint, references
+    P = ["SECTION 26 32 15", "PART 1   GENERAL", "1.1 REFERENCES", "The publications listed below form a part.",
+         "INSTITUTE OF ELECTRICAL AND ELECTRONICS ENGINEERS (IEEE)",
+         "IEEE C57.13 (2016) Standard Requirements for Instrument Transformers",
+         "IEEE C37.90 (2005; R 2011) Standard for Relays",
+         "NATIONAL ELECTRICAL MANUFACTURERS ASSOCIATION (NEMA)", "NEMA ST 20 (2014) Dry-Type Transformers",
+         "1.2 SUBMITTALS", "Relays to IEEE C37.90; transformers to NEMA ST 20 in NEMA 3R enclosures.",
+         "Install per NFPA 70 Article 700."]
+    r = references(P)
+    assert set(r["listed"]) == {"IEEE C57.13", "IEEE C37.90", "NEMA ST 20"}
+    assert r["not_cited"] == ["IEEE C57.13"] and r["not_listed"] == ["NFPA 70"]
+    kinds = lint(P, require_skeleton=False).by_kind()
+    assert "reference-not-cited" in kinds and "reference-not-listed" in kinds

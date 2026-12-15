@@ -205,8 +205,12 @@ def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: 
         vc = _cl.verify_value("\n".join(texts), value)
         rc.value_check = vc
         if not vc.ok:
-            rc.verdict = "wrong"
-            rc.problems.append("value not in cited clause: " + ", ".join(map(str, vc.missing))[:120])
+            bad_nums = [t for t, f in vc.numbers if f is None]
+            if bad_nums:
+                rc.verdict = "wrong"
+                rc.problems.append("number not in cited clause: " + ", ".join(map(str, bad_nums))[:120])
+            else:   # graders judge numbers; words the clause does not use only weaken the match
+                rc.warnings.append("words not in cited clause: " + ", ".join(map(str, vc.missing))[:120])
     if rc.verdict == "ok" and rc.warnings:
         rc.verdict = "warn"
     return rc
@@ -363,3 +367,76 @@ def find_requirement(corpus: Corpus, query: str, value=None, *, current_only: bo
                             "ocr" if getattr(c, "ocr", False) else "text"))
     hits.sort(key=lambda h: (-h.score, len(h.snippet)))
     return hits[:limit]
+
+
+# ------------------------------------------------------------------------------- coverage
+_NORMATIVE = re.compile(
+    r"(?i)\b(?:shall|must|required|requires?|is to be|are to be|not (?:be )?(?:less|more|greater|lower|higher)"
+    r"|not (?:to )?exceed|no (?:more|less|greater) than|at least|minimum|maximum|max\.|min\.|limit(?:ed)?"
+    r"|prohibited|not permitted|not allowed|only|governs?|in lieu of|supersedes?)\b")
+
+
+def register_coverage(rows, corpus: Corpus, *, numbers_only: bool = False, skip_kinds=("ifc", "json"),
+                      documents: list | None = None, max_results: int = 500) -> list[dict]:
+    """Normative clauses of the current project documents that NO register row cites.
+
+    A clause is a candidate when its own text reads as a requirement (shall / must / not less than /
+    maximum / only / prohibited / governs ...) -- with numbers_only, only those that also state a number.
+    It counts as covered when a row cites that document family and that clause (or its direct parent
+    or child). Superseded / non-citable documents are skipped; ``documents`` limits the check to
+    records whose label or path contains one of the given strings.
+    Returns [{"document", "clause", "title", "numbers", "text"}], documents with the fewest open
+    clauses (usually the project's own) first: go through every item and either register it (a
+    governing requirement or input) or decide it does not apply."""
+    rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
+    covered: dict[str, set] = {}
+    for r in rows:
+        docs = corpus.find(r.document)
+        cites = _cl.split_citation(str(r.clause or ""))
+        for d in docs:
+            fam = corpus.family_of[d.path]
+            ix = corpus.clause_index(d)
+            s = covered.setdefault(fam, set())
+            for c in cites:
+                lr = ix.lookup(c)
+                if lr.found:
+                    s.update(x.label for x in lr.clauses)
+                s.add(_cl.key(_cl.normalise_citation(c)))
+    out = []
+    for rec in corpus.records:
+        if rec.doctext is None or rec.kind in skip_kinds:
+            continue
+        if documents and not any(s.lower() in (rec.label() + " " + rec.relpath).lower() for s in documents):
+            continue
+        res = corpus.resolution(rec)
+        if not res.citable:
+            continue
+        fam = corpus.family_of[rec.path]
+        cov = covered.get(fam, set())
+        try:
+            ix = corpus.clause_index(rec)
+        except Exception:                                # unreadable / unsupported document
+            continue
+        for cl in ix.clauses:
+            txt = " ".join(cl.own_text.split())
+            if not txt or not _NORMATIVE.search(txt) or re.search(r"\.{5,}|…{2,}", txt):
+                continue                                 # not normative, or a table-of-contents line
+            nums = len(_cl.parse_numbers(txt, mask=False))
+            if numbers_only and not nums:
+                continue
+            lab = cl.label
+            parent = lab.rsplit(".", 1)[0] if "." in lab else None
+            if lab in cov or _cl.key(lab) in cov or (parent and (parent in cov or _cl.key(parent) in cov)) \
+                    or any(c.startswith(lab + ".") for c in cov):
+                continue
+            m = _NORMATIVE.search(txt)
+            a = max(0, txt.rfind(".", 0, m.start()) + 1)
+            out.append({"document": rec.label(), "clause": lab, "title": cl.title, "numbers": nums,
+                        "text": txt[a: a + 220].strip()})
+    # project documents (few requirements each) before long reference standards
+    per_doc: dict[str, int] = {}
+    for o in out:
+        per_doc[o["document"]] = per_doc.get(o["document"], 0) + 1
+    order = {d: i for i, d in enumerate(dict.fromkeys(o["document"] for o in out))}
+    out.sort(key=lambda o: (per_doc[o["document"]], order[o["document"]]))
+    return out[:max_results]

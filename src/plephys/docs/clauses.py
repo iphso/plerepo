@@ -675,8 +675,19 @@ def verify_value(clause_text: str, value) -> ValueCheck:
             words = []
         else:
             sv = str(v).strip()
+            parts = [x.strip() for x in re.split(r"\s*;\s*", sv) if x.strip()]
+            if len(parts) > 1:                  # 'a; b; c': each part on its own
+                sub = verify_value(clause_text, parts)
+                res.numbers += sub.numbers
+                res.words += sub.words
+                continue
             if re.search(r"[A-Za-z]", sv) and _norm_words(sv).strip() and _norm_words(sv) in hay:
                 res.words.append((sv, True))   # verbatim: 'XHHW-2', '0.6W', 'Exposure Category C'
+                continue
+            if len(sv) >= 3 and re.search(r"\d[-/:]\w|[A-Za-z]", sv) and re.search(
+                    r"(?<![\w.\-/])" + re.escape(" ".join(sv.split())).replace(r"\ ", r"\s+") + r"(?![\w\-/]|\.\d)",
+                    clause_text or "", re.I):
+                res.words.append((sv, True))   # verbatim: dates '2026-09-15', ids 'C-101', '480Y/277'
                 continue
             cited = parse_numbers(sv, mask=False)
             rest = sv

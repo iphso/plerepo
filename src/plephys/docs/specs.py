@@ -30,7 +30,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
-__all__ = ["SpecSection", "LintIssue", "LintReport", "read_sec", "write_docx", "read_docx", "brackets",
+__all__ = ["SpecSection", "LintIssue", "LintReport", "read_sec", "write_docx", "read_docx", "brackets", "references",
            "lint", "section_refs", "manual_from_secs", "renumber", "drop_optional"]
 
 PART_NAMES = {1: "GENERAL", 2: "PRODUCTS", 3: "EXECUTION"}
@@ -497,6 +497,55 @@ def _norm_title(s: str) -> str:
     return re.sub(r"[^A-Z0-9]+", " ", s.upper()).strip()
 
 
+_REF_ENTRY = re.compile(r"^([A-Z][A-Z0-9&]*(?:/[A-Z]+)?)\s+(\S.*?)\s+\((?:\d{4}|[A-Z][a-z]*\b)")
+_ORGS = ("ANSI", "ASHRAE", "ASME", "ASTM", "AWS", "CSA", "EIA", "FM", "ICC", "ICEA", "IEC", "IEEE", "IES",
+         "ISO", "NECA", "NEMA", "NETA", "NFPA", "TIA", "UL")
+
+
+def _norm_ref(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip().upper()
+
+
+def references(paragraphs) -> dict:
+    """The publications listed in the REFERENCES article and where each is cited in the text.
+
+    Returns {"listed": {key: paragraph index}, "cited": {key: [indices]}, "not_cited": [keys listed but
+    never cited elsewhere], "not_listed": [keys cited in the text whose publication is not listed]};
+    a key is "ORG DESIGNATION" (e.g. "IEEE C57.13", "NEMA ST 20", "ASHRAE 90.1 - IP")."""
+    P = [str(p) for p in paragraphs]
+    start = next((i for i, p in enumerate(P) if re.match(r"\s*1\.\d+\s+REFERENCES\s*$", p)), None)
+    listed: dict[str, int] = {}
+    end = start
+    if start is not None:
+        for i in range(start + 1, len(P)):
+            if re.match(r"\s*(?:\d\.\d+\s+[A-Z]|PART\s+\d)", P[i]):
+                break
+            end = i
+            m = _REF_ENTRY.match(P[i].strip())
+            if m:
+                listed[_norm_ref(m.group(1) + " " + m.group(2))] = i
+    body = [(i, p) for i, p in enumerate(P) if start is None or not (start <= i <= end)]
+    orgs = sorted({k.split(" ")[0] for k in listed} | set(_ORGS), key=len, reverse=True)
+    cited: dict[str, list[int]] = {}
+    for k in listed:
+        pat = re.compile(r"(?<![\w.])" + re.escape(k).replace(r"\ ", r"\s+") + r"(?![\w.]*\d)", re.I)
+        cited[k] = [i for i, p in body if pat.search(p)]
+    not_listed = []
+    cite_pat = re.compile(r"\b(" + "|".join(map(re.escape, orgs)) + r")\s+((?:[A-Z]{1,4}\s)?[A-Z]{0,3}\d[\w.\-/]*[\w])"
+                          r"(?!\s*(?:enclosure|rated|type)\b)")
+    for i, p in body:
+        for m in cite_pat.finditer(p):
+            key = _norm_ref(m.group(1) + " " + m.group(2))
+            if re.fullmatch(r"\S+ \d{1,2}[A-Z]?X?", key) and key.split(" ")[0] == "NEMA":
+                continue                                    # NEMA enclosure types (NEMA 1, NEMA 3R, NEMA 4X)
+            if not any(L == key or L.startswith((key + " ", key + "/", key + "-")) or key.startswith(L)
+                       for L in listed):
+                if key not in not_listed:
+                    not_listed.append(key)
+    return {"listed": listed, "cited": cited, "not_cited": [k for k, v in cited.items() if not v],
+            "not_listed": not_listed}
+
+
 def lint(paragraphs, *, manual: dict[str, str] | None = None, banned=(), agency: str = "",
          approver_codes=("AE", "DO", "AO", "RO", "PO"), require_skeleton: bool = True) -> LintReport:
     """Check a project section the way a literal reader would.
@@ -505,6 +554,8 @@ def lint(paragraphs, *, manual: dict[str, str] | None = None, banned=(), agency:
     project manual -- every ``Section nn nn nn`` reference must be in it and carry its exact title.  banned:
     regexes of citations the project forbids (e.g. ``r"\\bUFC\\s+\\d"``).  agency "ARMY": a ``G`` submittal
     classification must be followed by an approving-authority code (``G, AE``).
+    Also reports (soft) publications listed in REFERENCES but cited nowhere in the text, and publications
+    cited in the text but not listed (see :func:`references`).
     """
     rep = LintReport()
     P = [str(p) for p in paragraphs]
@@ -534,6 +585,13 @@ def lint(paragraphs, *, manual: dict[str, str] | None = None, banned=(), agency:
                 elif man[num] and not _norm_title(title).startswith(man[num]):
                     add(LintIssue("xref-title", i, P[i], f"Section {num} '{title}' vs '{manual[num]}'",
                                   hard=False))
+    rr = references(P)
+    for k in rr["not_cited"]:
+        add(LintIssue("reference-not-cited", rr["listed"][k], P[rr["listed"][k]],
+                      f"{k} is listed in REFERENCES but cited nowhere: cite it or delete the entry", hard=False))
+    for k in rr["not_listed"]:
+        i = next(i for i, p in enumerate(P) if re.search(re.escape(k.split(" ")[0]), p, re.I))
+        add(LintIssue("reference-not-listed", i, P[i], f"{k} is cited but not listed in REFERENCES", hard=False))
     if require_skeleton:
         _skeleton(P, add)
     return rep

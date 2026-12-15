@@ -61,7 +61,11 @@ from the project's own documents, not from memory. A constraint register is chec
 plephys.docs.register: c = plephys.docs.currency.build_corpus("<project folder>"), then
 validate_register(read_register("<register.xlsx>"), c, cap_rows=150).format() -- it resolves each
 row's document (current revision only), finds the cited clause and confirms every number of the
-value is stated there; fix or drop every WRONG row and check every WARN row before submitting.
+value is stated there. For every WRONG row read the clause and fix the real problem (a number the
+clause does not state, a separator, a superseded document, a clause label it does not have);
+never delete a governing requirement because the tool could not match it -- correct its document
+/ clause citation instead. register_coverage(rows, c, documents=[...project documents...]) lists
+normative clauses no row cites: go through it for missed requirements.
 As-built data (laser-scan point clouds, survey
 control) can be read with plephys.geom.scan: read_ply, fit_transform to the grid from control points,
 wall_openings for openings / piers / spandrels along a wall line. Guide specifications (SpecsIntact
@@ -248,8 +252,10 @@ Review procedure:
    also carry every governing INPUT value with its source (geometry such as footprint, heights,
    parapets, openings, as-built element positions/counts; site and load parameters; material /
    product properties; project criteria) -- list each missing input as HARD. Run
-   plephys.docs.register.validate_register on it (see the system notes) and list every WRONG row
-   (thousands separators, numbers the clause does not state, clauses not found) as HARD.
+   plephys.docs.register.validate_register and register_coverage on it (see the system notes):
+   list every WRONG row you confirm by reading the clause (thousands separators, numbers the
+   clause does not state, clauses the document does not have) and every uncovered requirement
+   that applies as HARD.
    Recompute every declared governing case from the checks and flag any that disagree.
 4. Check that deliverables are where, named and formatted as the instruction asks and agree
    with each other (quantities, totals, ids).
