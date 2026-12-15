@@ -57,7 +57,12 @@ find_tools("keywords") -> describe_tool(name) (read the equation, reference and 
 call_tool(name, args_json). The same library is importable inside the task container:
 `PYTHONPATH={lib} python3 -c "import plephys"` (e.g. `from plephys.elec import ...`), so scripts that
 read the project files can call it directly. Code tables and project criteria are inputs: take them
-from the project's own documents, not from memory. As-built data (laser-scan point clouds, survey
+from the project's own documents, not from memory. A constraint register is checked with
+plephys.docs.register: c = plephys.docs.currency.build_corpus("<project folder>"), then
+validate_register(read_register("<register.xlsx>"), c, cap_rows=150).format() -- it resolves each
+row's document (current revision only), finds the cited clause and confirms every number of the
+value is stated there; fix or drop every WRONG row and check every WARN row before submitting.
+As-built data (laser-scan point clouds, survey
 control) can be read with plephys.geom.scan: read_ply, fit_transform to the grid from control points,
 wall_openings for openings / piers / spandrels along a wall line. Guide specifications (SpecsIntact
 .SEC) can be edited with plephys.docs.specs: read_sec (agency/unit tailoring, notes dropped, project
@@ -91,11 +96,20 @@ How to work:
   positions and counts of elements), site and load parameters (e.g. exposure, elevation /
   topographic factors, velocity pressure, snow / seismic / soil parameters), material and product
   properties, and project criteria. A family of checks whose input is not registered loses its
-  credit even if the check passes. One document per row; numbers written plainly (no thousands
-  separators), current revisions only.
+  credit even if the check passes. One document per row; numbers written plainly (3941.02, never
+  3,941.02 -- a separator turns one number into two and the row is wrong), current revisions only.
+  Put in a row only numbers the cited clause itself states (or their unit conversions); values you
+  derive (computed loads, ratios, converted model coordinates) belong in the calculations, not in a
+  register row. Cite a clause the document actually has (section, note, table, schedule row); for
+  data that lives only in a model file, prefer the drawing / schedule / report that states it.
+  Rules without numbers (zoning, opening, attachment, detailing, procurement rules) need their own
+  rows too: the families they govern are forfeited without them.
 - Write a checker script that tests the design against EVERY register row, for every item
   (each zone, lift, member, run, scenario), and re-run it after every change. A design is not done
   until every hard row passes with the margin stated.
+- When a deliverable declares a governing case / scenario / combination / check per item, compute
+  it from your checker output: the case with the highest utilisation (demand / capacity) over all
+  checks for that item, across every scenario the task defines -- never the one assumed to dominate.
 - Do every number with a tool or a script; check key results a second way (hand check, limiting
   case, conservation, units).
 - Deliverables are graded by a program that parses your files and re-derives everything from them
@@ -233,7 +247,10 @@ Review procedure:
    and name every applicable requirement that is missing or has a wrong value. The register must
    also carry every governing INPUT value with its source (geometry such as footprint, heights,
    parapets, openings, as-built element positions/counts; site and load parameters; material /
-   product properties; project criteria) -- list each missing input as HARD.
+   product properties; project criteria) -- list each missing input as HARD. Run
+   plephys.docs.register.validate_register on it (see the system notes) and list every WRONG row
+   (thousands separators, numbers the clause does not state, clauses not found) as HARD.
+   Recompute every declared governing case from the checks and flag any that disagree.
 4. Check that deliverables are where, named and formatted as the instruction asks and agree
    with each other (quantities, totals, ids).
 

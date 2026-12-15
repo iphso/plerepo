@@ -239,6 +239,14 @@ def test_row_caps_warn(corpus):
     assert rc.verdict == "warn" and any("clauses" in w for w in rc.warnings)
 
 
+def test_thousands_separator_is_wrong(corpus, tmp_path):
+    rc = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "1,150 mph")], corpus).checks[0]
+    assert rc.verdict == "wrong" and any("thousands separator" in p for p in rc.problems)
+    p = write_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "cap $310,000; 3,941.02 ft; 1,2")],
+                       tmp_path / "r.csv", ["document", "clause", "value"])
+    assert read_register(p)[0].value == "cap $310000; 3941.02 ft; 1,2"
+
+
 def test_family_revision_warning(corpus):
     rc = validate_register([RegisterRow("S-CRIT-01", "4.1", "115 mph")], corpus).checks[0]
     assert rc.verdict == "warn" and any("Rev 3" in w for w in rc.warnings)

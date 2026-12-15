@@ -13,6 +13,8 @@ you keep is one you can defend:
   warning, not a pass);
 - every number of the value (with unit conversion) and every key word is found in the cited
   clause text; partial supersession (e.g. "Table 2 results superseded by DD-03") is flagged;
+- numbers are written plainly: a thousands separator ("3,941.02", "$310,000") makes the row wrong
+  (a grader reads two numbers, 3 and 941.02);
 - duplicates (same document family, clause and value) are reported.
 
 Rows citing a superseded document while saying so in a ``resolution`` column (allowed by some
@@ -109,6 +111,9 @@ _SET_ASIDE = re.compile(r"(?i)set aside|superseded|cancell?ed|withdrawn|not used
                         r"for information|not applicable")
 
 
+_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])")
+
+
 def _numbers_in(value) -> int:
     vals = value if isinstance(value, (list, tuple)) else [value]
     n = 0
@@ -188,6 +193,11 @@ def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: 
         value = f"{value} {row.unit}"
     elif row.unit and isinstance(value, str) and re.fullmatch(r"\s*[-+]?[\d.,/]+\s*", value or ""):
         value = f"{value.strip()} {row.unit}"
+    seps = _THOUSANDS.findall(" ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value or ""))
+    if seps:
+        rc.verdict = "wrong"
+        rc.problems.append("thousands separator in " + ", ".join(seps[:3]) + " (graders split it into two "
+                           "numbers: write " + seps[0].replace(",", "") + ")")
     nnum = _numbers_in(value)
     if nnum > max_numbers:
         rc.warnings.append(f"{nnum} numbers in one row (cap {max_numbers})")
@@ -281,10 +291,16 @@ def read_register(path, sheet: str | None = None) -> list[RegisterRow]:
 
 
 def write_register(rows, path, columns, sheet: str = "Register"):
-    """Write rows with EXACTLY the given columns (order kept) to .csv or .xlsx (sheet name given)."""
+    """Write rows with EXACTLY the given columns (order kept) to .csv or .xlsx (sheet name given).
+    Thousands separators in text cells are removed ("3,941.02" -> "3941.02")."""
     rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
     p = Path(path)
-    data = [r.as_dict(columns) for r in rows]
+
+    def plain(v):
+        if isinstance(v, (list, tuple)):
+            return [plain(x) for x in v]
+        return _THOUSANDS.sub(lambda m: m.group(0).replace(",", ""), v) if isinstance(v, str) else v
+    data = [{k: plain(v) for k, v in r.as_dict(columns).items()} for r in rows]
     if p.suffix.lower() == ".csv":
         with open(p, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=list(columns))
