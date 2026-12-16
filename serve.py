@@ -119,14 +119,20 @@ How to work:
   factor, quantity or position), written as the clause states it -- not the clause's other
   constants, not a formula, not a value you derived (computed loads, ratios, converted coordinates
   belong in the calculations). Each extra number is one more chance for the row to be judged
-  wrong. Registers are usually capped (e.g. 150 rows judged) and the cap binds: BREADTH FIRST --
-  every governing clause of every governing document (criteria, AHJ letters, studies, surveys,
-  catalogues, the model, the referenced codes / standards in the library) before a second row for
-  any clause, and never one row per repeated element when one row citing the schedule / table /
-  entity set covers them. Cite a clause the document actually has (section, note, table / schedule
+  wrong. ORDER MATTERS MORE THAN LENGTH: graders have been seen to match only about the first 50
+  rows of a register even where the stated cap is 150, so a document whose first row sits below
+  row 50 counts as unregistered. Lead with one row for EVERY governing document (criteria, AHJ
+  letters, studies, surveys, scan reports, owner's basis of design / cost caps, drawings notes,
+  catalogues and vendor data, the model, referenced codes) -- each document's most governing
+  clause -- then the remaining rows most governing first, so the top 50 carry the governing row
+  of every requirement family and supporting detail comes after. plephys.docs.breadth_first(rows,
+  c) moves each document's first row to the top and keeps your order for the rest;
+  g.register_rows() is already in that order. Never one row per repeated element when one row
+  citing the schedule / table / entity set covers them. Cite a clause the document actually has (section, note, table / schedule
   row, drawing note); for positions, heights or counts taken from a model file, also cite the
   model itself with the entity name / tag (or property set) as the clause. validate_register
-  reports the row budget and rows that re-cite a clause -- merge those before adding more.
+  reports the row budget, rows that re-cite a clause (merge them) and documents first cited
+  after row 50 (move them up).
   Rules without numbers (zoning, opening, attachment, detailing, procurement rules) need their own
   rows too: the families they govern are forfeited without them.
 - Write a checker script that tests the design against EVERY register row, for every item
@@ -142,6 +148,14 @@ How to work:
   hazardous, seismic, accessible) take that condition's own product, listing, assembly, cover,
   spacing and separation rules from the specs and codes: list the conditions per item and apply
   each rule to every item it touches before counting or pricing.
+- Every reported quantity (deflection, drift, force, reaction, shear, count, area) is computed
+  exactly as the governing document defines it -- the components it lists, the reference it is
+  measured from, the load basis it names -- and nothing else. Graders recompute it and judge
+  agreement: a value inflated "to be conservative" (an envelope of alternative readings, extra
+  flexibilities the definition does not list, support / frame movement added to a deformation
+  measured relative to the supports) fails exactly like a value that is too low. Conservatism
+  belongs in the design margin, never in the reported number; give alternative readings in the
+  narrative if useful, but report the defined one.
 - When a deliverable declares a governing case / scenario / combination / check per item, compute
   it from your checker output: the case with the highest utilisation (demand / capacity) over all
   checks for that item, across every scenario the task defines -- never the one assumed to dominate.
@@ -270,7 +284,8 @@ Review procedure:
      quantity that were ignored (e.g. contributions from the system's own materials), and fixes that
      exist only in prose rather than in the recorded design variables.
    - Flag (HARD) any hard limit the design clears by less than a few percent where your own
-     re-derivation or a plausible reading of the documented method would put it over; and any
+     re-derivation or a plausible reading of the documented method would put it over (the fix
+     is more design margin; the reported value stays the one the document defines); and any
      choice that a requirement ties to the best/lowest-cost permitted alternative without a full
      search of the alternatives (check each candidate's eligibility rules yourself).
    - For specification/document deliverables: every unresolved [choice] or blank, editor note,
@@ -288,6 +303,9 @@ Review procedure:
    clause does not state, clauses the document does not have), every value cell carrying more
    than the one governing value of its clause (trim it), rows that re-cite a clause or list
    repeated elements while governing clauses go uncited (merge them -- the row cap binds), every
+   governing document whose first row is below row 50 (move it up: graders may not read further),
+   every reported quantity computed differently from the document's definition of it (an envelope
+   or "conservative" reading included), every
    position / height / count taken from a model file without a row citing that model entity, and
    every uncovered requirement
    that applies as HARD.

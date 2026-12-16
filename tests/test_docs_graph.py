@@ -87,7 +87,7 @@ def test_coverage_rule_out_and_register_breadth_first(corpus):
     g.require("S1b", "Diaphragm shear again", "540 plf", "PC-01", "2.1", op="<=")
     g.require("H", "Roof hatches", "Roof access hatches are required", "AL-02", "1.2")
     g.require("D", "Deck gage", "20 gage", "PC-01", "2.3")
-    assert [r.req_id for r in g.register_rows()] == ["S1", "H", "D", "S1b"]
+    assert [r.req_id for r in g.register_rows()] == ["S1", "H", "D", "S1b"]   # heads, other clauses, repeats
     open_ = [m for k, m in g.gaps() if k == "open"]
     assert any("1.2" in m and "PC-01" in m for m in open_)
     g.rule_out("PC-01", "1.2", "no roof members in scope")
@@ -115,3 +115,14 @@ def test_status_rows_are_not_requirements():
     assert _STATUS_ROW.search("PC-S01 Precast Panel Schedule 2024-11 for information only")
     assert not _STATUS_ROW.search("Drawings shall be issued only as PDF.")
     assert not _STATUS_ROW.search("Only Type 2 fasteners are permitted at sidelaps.")
+
+
+def test_breadth_first_and_late_documents(corpus):
+    from plephys.docs import RegisterRow, breadth_first, validate_register
+    rows = [RegisterRow("PC-01", "1.1", "115 mph")] + [RegisterRow("PC-01", "2.1", "540 plf")] * 3 + \
+           [RegisterRow("AL-02", "1.1", "120 mph")]
+    rep = validate_register(rows, corpus, front=3)
+    assert rep.late_docs and rep.late_docs[0][1] == 4 and "breadth_first" in rep.order
+    ordered = breadth_first(rows, corpus)
+    assert [r.document for r in ordered[:2]] == ["PC-01", "AL-02"]
+    assert not validate_register(ordered, corpus, front=3).late_docs

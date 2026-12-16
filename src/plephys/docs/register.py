@@ -88,6 +88,21 @@ class RegisterReport:
     duplicates: list
     cap_rows: int | None = None
     repeats: list = field(default_factory=list)     # (first row, repeating row) citing the same clause
+    late_docs: list = field(default_factory=list)   # (document, first row) for documents first cited past `front`
+    front: int = 50
+
+    @property
+    def order(self) -> str:
+        """Documents whose first row comes after the first ``front`` rows. Graders have been seen to
+        match only about the first 50 rows even where the stated cap is 150, so every governing
+        document needs a row near the top: reorder with breadth_first(rows, corpus)."""
+        if not self.late_docs:
+            return ""
+        return (f"order: {len(self.late_docs)} documents are first cited after row {self.front} -- "
+                + ", ".join(f"{d} (row {i})" for d, i in self.late_docs[:12])
+                + ("..." if len(self.late_docs) > 12 else "")
+                + f"; rows that far down may never be read: rows = breadth_first(rows, corpus) puts one "
+                  "row of every document first")
 
     @property
     def budget(self) -> str:
@@ -118,6 +133,8 @@ class RegisterReport:
                + (f" (first {self.cap_rows} judged)" if self.cap_rows else "")]
         if self.budget:
             out.append(self.budget)
+        if self.order:
+            out.append(self.order)
         out += [c.line() for c in self.checks]
         if self.duplicates:
             out.append("duplicates: " + ", ".join(f"{a}={b}" for a, b in self.duplicates))
@@ -259,7 +276,7 @@ def dedupe(rows: list[RegisterRow], corpus: Corpus | None = None) -> tuple[list[
 
 
 def validate_register(rows, corpus: Corpus, *, max_clauses: int = 3, max_numbers: int = 8,
-                      cap_rows: int | None = None, single_value: bool = True) -> RegisterReport:
+                      cap_rows: int | None = None, single_value: bool = True, front: int = 50) -> RegisterReport:
     """Check every row (see module doc). ``rows``: RegisterRow objects or dicts with register columns."""
     rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
     checks = [check_row(corpus, r, i, max_clauses=max_clauses, max_numbers=max_numbers,
@@ -284,7 +301,31 @@ def validate_register(rows, corpus: Corpus, *, max_clauses: int = 3, max_numbers
         else:
             for cl in _cl.split_citation(str(c.row.clause)):
                 first.setdefault((doc, _cl.key(_cl.normalise_citation(cl))), c.index)
-    return RegisterReport(checks, dups, cap_rows, repeats)
+    first_row: dict = {}
+    for c in checks:
+        if c.verdict != "wrong":
+            first_row.setdefault(c.doc_label or c.row.document.strip(), c.index)
+    late = [(d, i) for d, i in first_row.items() if i >= front]
+    return RegisterReport(checks, dups, cap_rows, repeats, late, front)
+
+
+def breadth_first(rows, corpus: Corpus | None = None) -> list[RegisterRow]:
+    """Reorder register rows so the top of the register covers every document: the first row of
+    each document (in order of first appearance), then every other row in the order given -- so
+    give the rows most-governing first. Graders may read only the top of a register (about 50 rows
+    has been seen even where 150 is stated), and a family counts only if its governing row is read:
+    a document's only row at position 80 is as good as absent."""
+    rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
+    heads, rest, seen = [], [], set()
+    for r in rows:
+        key = r.document.strip().lower()
+        if corpus is not None:
+            d = corpus.find(r.document)
+            if d:
+                key = corpus.family_of[d[0].path]
+        (rest if key in seen else heads).append(r)
+        seen.add(key)
+    return heads + rest
 
 
 # ------------------------------------------------------------------------------------- I/O

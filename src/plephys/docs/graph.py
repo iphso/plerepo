@@ -340,28 +340,28 @@ class ConstraintGraph:
                            extra={"hard": "hard" if r.hard else "soft", "kind": r.kind})
 
     def register_rows(self, *, include_wrong: bool = False) -> list[RegisterRow]:
-        """The register, breadth first: the first requirement of every (document, clause) in
-        document round-robin order, then the requirements that re-cite a clause. Overruled
-        requirements, register=False ones and (unless include_wrong) rows judged wrong are left out."""
+        """The register, top first: one requirement of every document (its first added), then the
+        first requirement of every other clause in the order added, then requirements that re-cite
+        a clause. Add requirements most-governing first: graders may read only the top ~50 rows.
+        Overruled requirements, register=False ones and (unless include_wrong) rows judged wrong
+        are left out."""
         losers = {d.loser for d in self.decisions}
         keep = [r for r in self.reqs.values() if r.register and r.id not in losers
                 and (include_wrong or r.verdict != "wrong")]
-        firsts: dict[str, list[Requirement]] = {}
-        rest, seen = [], set()
+        heads, firsts, rest = [], [], []
+        docs, clauses = set(), set()
         for r in keep:
             doc = r.doc_label or r.document.strip().lower()
             k = (doc, _cl.key(_cl.normalise_citation(str(r.clause))))
-            if k in seen:
+            if doc not in docs:
+                heads.append(r)
+            elif k not in clauses:
+                firsts.append(r)
+            else:
                 rest.append(r)
-                continue
-            seen.add(k)
-            firsts.setdefault(doc, []).append(r)
-        order, queues = [], [list(v) for v in firsts.values()]
-        while any(queues):
-            for q in queues:
-                if q:
-                    order.append(q.pop(0))
-        return [self._row(r) for r in order + rest]
+            docs.add(doc)
+            clauses.add(k)
+        return [self._row(r) for r in heads + firsts + rest]
 
     # ------------------------------------------------------------------ display
     def format(self, limit: int = 200) -> str:
