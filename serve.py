@@ -69,6 +69,16 @@ no row cites, grouped by document, project documents first (documents=[...] narr
 unknown name raises instead of returning nothing). Every item listed under a PROJECT document
 (criteria, letters, RFIs, amendments, notes on drawings, data sheets, submittals, quotes, reports)
 is either registered or consciously ruled out -- those are the requirements graders index.
+Keep the requirements in a constraint graph that outlives your context:
+g = plephys.docs.graph.ConstraintGraph(c, "/tmp/plework/constraints.json") (reloads it if it
+exists). g.require(id, text, value, document, clause, subject=, op="<="|">="|"="|"in",
+applies_to=[items]) checks the citation as you add it (fix a WRONG verdict at once);
+g.check(id, demand, item=) records each design check (passed= for rules without a number);
+requirements of different documents on one subject (same subject= key) that set different values
+are conflicts until g.governs(winner, loser, why); g.rule_out(document, clause, why) records a
+clause that does not apply. print(g.gaps().format()) lists wrong citations, conflicts, failing /
+unchecked / thin checks and open project clauses; g.register_rows() gives the register rows
+(breadth first, overruled and wrong ones left out) for write_register.
 As-built data (laser-scan point clouds, survey
 control) can be read with plephys.geom.scan: read_ply, fit_transform to the grid from control points,
 wall_openings for openings / piers / spandrels along a wall line. Guide specifications (SpecsIntact
@@ -120,8 +130,9 @@ How to work:
   Rules without numbers (zoning, opening, attachment, detailing, procurement rules) need their own
   rows too: the families they govern are forfeited without them.
 - Write a checker script that tests the design against EVERY register row, for every item
-  (each zone, lift, member, run, scenario), and re-run it after every change. A design is not done
-  until every hard row passes with the margin stated.
+  (each zone, lift, member, run, scenario), recording each result with g.check, and re-run it
+  after every change. A design is not done until every hard row passes with the margin stated and
+  g.gaps() shows no wrong, conflict, fails or unchecked entries.
 - Check every outflow (discharge to sewer / storm, effluent, exhaust, runoff, haul-off) against
   EVERY limit of the permit or local rule, constituent by constituent -- including what the process
   picks up from the system itself (metals dissolved from copper / galvanized / steel by cleaning or

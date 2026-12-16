@@ -414,6 +414,11 @@ _NORMATIVE = re.compile(
     r"|prohibited|not permitted|not allowed|only|governs?|in lieu of|supersedes?)\b")
 
 
+# 'superseded - archive only', 'for information only': document status, not a requirement
+_STATUS_ROW = re.compile(r"(?i)\b(?:superseded|cancell?ed|withdrawn|void)\b[^.]{0,40}\b(?:archive|record|reference)\s+only\b"
+                         r"|\bfor (?:information|reference|record) only\b|\barchive only\b")
+
+
 class CoverageReport(list):
     """register_coverage result: a list of open-clause dicts plus a grouped, readable format()."""
 
@@ -499,6 +504,8 @@ def register_coverage(rows, corpus: Corpus, *, numbers_only: bool = False, skip_
             txt = " ".join(cl.own_text.split())
             if not txt or not _NORMATIVE.search(txt) or re.search(r"\.{5,}|…{2,}", txt):
                 continue                                 # not normative, or a table-of-contents line
+            if _STATUS_ROW.search(txt):
+                continue                                 # a transmittal / log row about a document's status
             nums = len(_cl.parse_numbers(txt, mask=False))
             if numbers_only and not nums:
                 continue
