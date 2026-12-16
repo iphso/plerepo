@@ -658,9 +658,81 @@ def read_ifc(path: Path) -> DocText:
                 head.append(line.strip())
             if len(head) > 12:
                 break
-    dt.text = "\n".join(head)
+    rows = _ifc_entity_rows(path)
+    lines = head + [" | ".join(r) for r in rows]
+    dt.text = "\n".join(lines)
     dt.pages = [dt.text]
+    if rows:
+        dt.tables = [rows]
+        dt.meta["entity_tables"] = [0]
     return dt
+
+
+_IFC_LEN = {"mm": 0.001, "cm": 0.01, "m": 1.0, "ft": 0.3048, "in": 0.0254}
+
+
+def _fmt_len(v: float, unit: str) -> str:
+    """A model length in its own unit plus ft and m, so a citation in either unit can be verified."""
+    out = [f"{v:.4f}".rstrip("0").rstrip(".") + f" {unit}"]
+    m = v * _IFC_LEN.get(unit, 1.0)
+    for u, k in (("ft", 0.3048), ("m", 1.0)):
+        if u != unit:
+            out.append(f"{m / k:.3f}".rstrip("0").rstrip(".") + f" {u}")
+    return " = ".join(out)
+
+
+def _ifc_entity_rows(path: Path, max_mb: float = 40.0) -> list[list[str]]:
+    """One row per named model entity -- [Name, class, Description, ObjectType, Tag, pset values,
+    origin, extents] -- and one per property set, so a register can cite an element ('N108',
+    'ROOF-A2', 'S14-O1') or a property set ('Pset_PrecastPanel') as the clause. Needs ifcopenshell;
+    returns [] without it."""
+    try:
+        if Path(path).stat().st_size > max_mb * 1e6:
+            return []
+        from ..geom.ifc import _length_unit_name, _open, ifc_bboxes, ifc_elements
+        f = _open(path)
+        unit = _length_unit_name(f)
+        recs = ifc_elements(f, "IfcProduct")
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        boxes = {b["id"]: b for b in ifc_bboxes(f, ["IfcProduct"], exclude=[], threads=1)}
+    except Exception:  # noqa: BLE001
+        boxes = {}
+    rows, psets = [], {}
+    for r in recs:
+        label = (r.get("Name") or r.get("Tag") or "").strip()
+        if not label:
+            continue
+        cells = [label, r["class"]]
+        for k in ("Description", "ObjectType", "LongName", "Tag"):
+            v = r.get(k)
+            if v and str(v).strip() and str(v) != label:
+                cells.append(f"{k} {v}")
+        for ps, props in (r.get("psets") or {}).items():
+            psets.setdefault(ps, {})
+            for k, v in props.items():
+                if v is None or v == "":
+                    continue
+                cells.append(f"{ps}.{k} = {v}")
+                vals = psets[ps].setdefault(k, [])
+                if len(vals) < 12 and str(v) not in vals:
+                    vals.append(str(v))
+        for q, props in (r.get("qtos") or {}).items():
+            for k, v in props.items():
+                if isinstance(v, (int, float)):
+                    cells.append(f"{q}.{k} = {v}")
+        if r.get("origin"):
+            cells.append("origin " + ", ".join(_fmt_len(c, unit) for c in r["origin"]))
+        b = boxes.get(r["GlobalId"])
+        if b:
+            for ax, lo, hi in zip("xyz", b["min"], b["max"]):
+                cells.append(f"{ax} from {_fmt_len(lo, unit)} to {_fmt_len(hi, unit)}; "
+                             f"size {_fmt_len(hi - lo, unit)}")
+        rows.append(cells)
+    for ps, props in psets.items():
+        rows.append([ps, "property set"] + [f"{k}: " + ", ".join(v) for k, v in props.items()])
+    return rows
 
 
 def read_text(path: Path) -> DocText:

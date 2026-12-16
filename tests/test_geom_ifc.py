@@ -144,3 +144,18 @@ def test_site_model_writer_roundtrip(tmp_path):
     sx.write_site_model_ifc(str(p2), bl, project_name="demo", site_psets={"DCD_Networks": {"json": nets}})
     strip = lambda t: [ln for ln in t.splitlines() if not ln.startswith("FILE_NAME")]  # noqa: E731
     assert strip(p2.read_text()) == strip(txt)
+
+
+def test_model_entities_are_citable_clauses(model):
+    """A register row citing a model entity (its Name) or a property set resolves, and lengths
+    verify in the model unit or in ft / m (the rack is 2200 mm = 7.218 ft high)."""
+    from plephys.docs.clauses import index_document, verify_value
+    from plephys.docs.inventory import inventory
+    rec = [r for r in inventory(model.parent) if r.path.endswith("m.ifc")][0]
+    ix = index_document(rec)
+    lr = ix.lookup("R01")
+    assert lr.found and "Pset_DCM_Rack.PowerKW = 8.5" in lr.text
+    assert verify_value(lr.text, "8.5 kW").ok
+    assert verify_value(lr.text, "7.218 ft").ok
+    assert ix.lookup("Pset_DCM_Rack").found
+    assert ix.lookup("TRAY-1").found and not ix.lookup("NOPE-9").found

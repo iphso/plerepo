@@ -87,6 +87,21 @@ class RegisterReport:
     checks: list
     duplicates: list
     cap_rows: int | None = None
+    repeats: list = field(default_factory=list)     # (first row, repeating row) citing the same clause
+
+    @property
+    def budget(self) -> str:
+        """One line on the row budget: how full the cap is and how many rows re-cite a clause."""
+        n, cap = len(self.checks), self.cap_rows
+        if not cap:
+            return ""
+        msg = f"row budget: {n}/{cap}"
+        if n > cap:
+            msg += f" -- rows {cap}..{n - 1} are NOT judged (their families count as unregistered)"
+        if self.repeats and n >= 0.8 * cap:
+            msg += (f"; {len(self.repeats)} rows re-cite a clause another row already cites -- merge them "
+                    "(one row per clause, carrying its governing value) to free rows for uncited requirements")
+        return msg
 
     @property
     def wrong(self) -> list:
@@ -101,6 +116,8 @@ class RegisterReport:
     def format(self) -> str:
         out = [f"rows={len(self.checks)} wrong={len(self.wrong)} est. precision={self.precision:.2f}"
                + (f" (first {self.cap_rows} judged)" if self.cap_rows else "")]
+        if self.budget:
+            out.append(self.budget)
         out += [c.line() for c in self.checks]
         if self.duplicates:
             out.append("duplicates: " + ", ".join(f"{a}={b}" for a, b in self.duplicates))
@@ -252,7 +269,22 @@ def validate_register(rows, corpus: Corpus, *, max_clauses: int = 3, max_numbers
         checks[b].warnings.append(f"duplicate of row {a}")
         if checks[b].verdict == "ok":
             checks[b].verdict = "warn"
-    return RegisterReport(checks, dups, cap_rows)
+    dup_rows = {b for _, b in dups}
+    first: dict = {}
+    repeats = []
+    for c in checks:
+        if c.verdict == "wrong" or c.index in dup_rows:
+            continue
+        doc = c.doc_label or c.row.document.strip().lower()
+        for cl in _cl.split_citation(str(c.row.clause)):
+            k = (doc, _cl.key(_cl.normalise_citation(cl)))
+            if k in first:
+                repeats.append((first[k], c.index))
+                break
+        else:
+            for cl in _cl.split_citation(str(c.row.clause)):
+                first.setdefault((doc, _cl.key(_cl.normalise_citation(cl))), c.index)
+    return RegisterReport(checks, dups, cap_rows, repeats)
 
 
 # ------------------------------------------------------------------------------------- I/O
@@ -382,15 +414,41 @@ _NORMATIVE = re.compile(
     r"|prohibited|not permitted|not allowed|only|governs?|in lieu of|supersedes?)\b")
 
 
+class CoverageReport(list):
+    """register_coverage result: a list of open-clause dicts plus a grouped, readable format()."""
+
+    def format(self, per_doc: int = 25, big: int = 40) -> str:
+        """Grouped by document, project documents first. A document with more than ``big`` open
+        clauses (usually a long reference standard) shows its numeric clauses first, ``per_doc``
+        lines at most; check the remainder with documents=[that document]."""
+        if not self:
+            return "coverage: every normative clause of the checked documents is cited by some row"
+        groups: dict[str, list] = {}
+        for o in self:
+            groups.setdefault(o["document"], []).append(o)
+        out = [f"coverage: {len(self)} normative clauses no row cites, in {len(groups)} documents"
+               + (" (list truncated at max_results)" if getattr(self, "truncated", False) else "")]
+        for d, items in groups.items():
+            tag = " -- long reference: only numeric clauses shown first" if len(items) > big else ""
+            out.append(f"== {d}: {len(items)} open{tag}")
+            shown = sorted(items, key=lambda o: -o["numbers"]) if len(items) > big else items
+            for o in shown[:per_doc]:
+                out.append(f"  {o['clause']:<14} [{o['numbers']} num] {o['text'][:150]}")
+            if len(items) > per_doc:
+                out.append(f"  ... {len(items) - per_doc} more (documents=[{d!r}] to list them)")
+        return "\n".join(out)
+
+
 def register_coverage(rows, corpus: Corpus, *, numbers_only: bool = False, skip_kinds=("ifc", "json"),
-                      documents: list | None = None, max_results: int = 500) -> list[dict]:
+                      documents: list | None = None, max_results: int = 500) -> CoverageReport:
     """Normative clauses of the current project documents that NO register row cites.
 
     A clause is a candidate when its own text reads as a requirement (shall / must / not less than /
     maximum / only / prohibited / governs ...) -- with numbers_only, only those that also state a number.
     It counts as covered when a row cites that document family and that clause (or its direct parent
     or child). Superseded / non-citable documents are skipped; ``documents`` limits the check to
-    records whose label or path contains one of the given strings.
+    the documents named (resolved like a register's document cell, or by label / path substring);
+    a name that matches no document raises ValueError rather than reporting nothing open.
     Returns [{"document", "clause", "title", "numbers", "text"}], documents with the fewest open
     clauses (usually the project's own) first: go through every item and either register it (a
     governing requirement or input) or decide it does not apply."""
@@ -408,11 +466,25 @@ def register_coverage(rows, corpus: Corpus, *, numbers_only: bool = False, skip_
                 if lr.found:
                     s.update(x.label for x in lr.clauses)
                 s.add(_cl.key(_cl.normalise_citation(c)))
+    wanted = None
+    if documents:
+        wanted, unmatched = set(), []
+        for name in documents:
+            hits = {d.path for d in corpus.find(str(name))}
+            hits |= {r.path for r in corpus.records
+                     if str(name).lower() in (r.label() + " " + r.relpath).lower()}
+            if not hits:
+                unmatched.append(str(name))
+            wanted |= hits
+        if unmatched:
+            raise ValueError(f"documents not found in the corpus: {unmatched}; pass a document number, "
+                             "label or file-name fragment (e.g. one of: "
+                             + ", ".join(sorted({r.label() for r in corpus.records})[:12]) + ")")
     out = []
     for rec in corpus.records:
         if rec.doctext is None or rec.kind in skip_kinds:
             continue
-        if documents and not any(s.lower() in (rec.label() + " " + rec.relpath).lower() for s in documents):
+        if wanted is not None and rec.path not in wanted:
             continue
         res = corpus.resolution(rec)
         if not res.citable:
@@ -445,4 +517,6 @@ def register_coverage(rows, corpus: Corpus, *, numbers_only: bool = False, skip_
         per_doc[o["document"]] = per_doc.get(o["document"], 0) + 1
     order = {d: i for i, d in enumerate(dict.fromkeys(o["document"] for o in out))}
     out.sort(key=lambda o: (per_doc[o["document"]], order[o["document"]]))
-    return out[:max_results]
+    rep = CoverageReport(out[:max_results])
+    rep.truncated = len(out) > max_results
+    return rep

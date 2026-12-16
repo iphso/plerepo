@@ -610,3 +610,21 @@ def test_register_row_with_wrapped_cell_and_date_picks_the_dated_issue(tmp_path)
     draft = _res(c, "agency/XM-31-500777_Team_Review_draft_conditions.txt")
     assert draft.status == "draft" and not any(e.source == "transmittal" for e in draft.evidence)
     assert not c.conflicts
+
+
+def test_register_budget_reports_cap_and_repeated_clauses(corpus):
+    rows = [RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph")] * 1 + \
+           [RegisterRow("S-CRIT-01 Rev 3", "4.1", w) for w in ("wind", "speed", "basic", "design")]
+    rep = validate_register(rows, corpus, cap_rows=4)
+    assert "row budget: 5/4" in rep.budget and "NOT judged" in rep.budget
+    assert len(rep.repeats) == 4 and "re-cite a clause" in rep.budget
+    assert "row budget" in rep.format()
+    assert validate_register(rows, corpus).budget == ""
+
+
+def test_register_coverage_report_format_and_unknown_document(corpus):
+    from plephys.docs import register_coverage
+    cov = register_coverage([], corpus)
+    assert cov and cov.format().startswith("coverage:")
+    with pytest.raises(ValueError):
+        register_coverage([], corpus, documents=["No Such Document 99"])

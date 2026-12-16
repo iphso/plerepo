@@ -64,8 +64,11 @@ row's document (current revision only), finds the cited clause and confirms ever
 value is stated there. For every WRONG row read the clause and fix the real problem (a number the
 clause does not state, a separator, a superseded document, a clause label it does not have);
 never delete a governing requirement because the tool could not match it -- correct its document
-/ clause citation instead. register_coverage(rows, c, documents=[...project documents...]) lists
-normative clauses no row cites: go through it for missed requirements.
+/ clause citation instead. print(register_coverage(rows, c).format()) lists the normative clauses
+no row cites, grouped by document, project documents first (documents=[...] narrows it; an
+unknown name raises instead of returning nothing). Every item listed under a PROJECT document
+(criteria, letters, RFIs, amendments, notes on drawings, data sheets, submittals, quotes, reports)
+is either registered or consciously ruled out -- those are the requirements graders index.
 As-built data (laser-scan point clouds, survey
 control) can be read with plephys.geom.scan: read_ply, fit_transform to the grid from control points,
 wall_openings for openings / piers / spandrels along a wall line. Guide specifications (SpecsIntact
@@ -102,14 +105,18 @@ How to work:
   properties, and project criteria. A family of checks whose input is not registered loses its
   credit even if the check passes. One document per row; numbers written plainly (3941.02, never
   3,941.02 -- a separator turns one number into two and the row is wrong), current revisions only.
-  The value cell holds the ONE value the requirement sets (the limit, factor, quantity or position),
-  written as the clause states it -- not the clause's other constants, not a formula, not a value
-  you derived (computed loads, ratios, converted coordinates belong in the calculations). Each
-  extra number is one more chance for the row to be judged wrong: a clause that sets several values
-  you use gets one row per value, same citation. Cite a clause the document actually has (section,
-  note, table / schedule row, drawing note) -- and cite the model file itself (its entity name or
-  tag as the clause) for every position, height or count you took from it, in addition to any
-  drawing that repeats it. Keep table and catalogue rows you rely on (one row per entry used).
+  ONE row per clause, and its value cell holds the ONE governing value that clause sets (the limit,
+  factor, quantity or position), written as the clause states it -- not the clause's other
+  constants, not a formula, not a value you derived (computed loads, ratios, converted coordinates
+  belong in the calculations). Each extra number is one more chance for the row to be judged
+  wrong. Registers are usually capped (e.g. 150 rows judged) and the cap binds: BREADTH FIRST --
+  every governing clause of every governing document (criteria, AHJ letters, studies, surveys,
+  catalogues, the model, the referenced codes / standards in the library) before a second row for
+  any clause, and never one row per repeated element when one row citing the schedule / table /
+  entity set covers them. Cite a clause the document actually has (section, note, table / schedule
+  row, drawing note); for positions, heights or counts taken from a model file, also cite the
+  model itself with the entity name / tag (or property set) as the clause. validate_register
+  reports the row budget and rows that re-cite a clause -- merge those before adding more.
   Rules without numbers (zoning, opening, attachment, detailing, procurement rules) need their own
   rows too: the families they govern are forfeited without them.
 - Write a checker script that tests the design against EVERY register row, for every item
@@ -268,8 +275,10 @@ Review procedure:
    plephys.docs.register.validate_register and register_coverage on it (see the system notes):
    list every WRONG row you confirm by reading the clause (thousands separators, numbers the
    clause does not state, clauses the document does not have), every value cell carrying more
-   than the one value its requirement sets (split it), every position / height / count taken from
-   a model file without a row citing that model entity, and every uncovered requirement
+   than the one governing value of its clause (trim it), rows that re-cite a clause or list
+   repeated elements while governing clauses go uncited (merge them -- the row cap binds), every
+   position / height / count taken from a model file without a row citing that model entity, and
+   every uncovered requirement
    that applies as HARD.
    Recompute every declared governing case from the checks and flag any that disagree.
 4. Check that deliverables are where, named and formatted as the instruction asks and agree

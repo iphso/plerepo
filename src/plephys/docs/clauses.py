@@ -118,8 +118,10 @@ def _dec_parts(label: str) -> list[int]:
 class ClauseIndex:
     """All clauses of one document text, with lookup by citation."""
 
-    def __init__(self, text: str, pages: list[str] | None = None, tables: list | None = None, name: str = ""):
+    def __init__(self, text: str, pages: list[str] | None = None, tables: list | None = None, name: str = "",
+                 entity_tables: tuple = ()):
         self.name = name
+        self._entity_tables = set(entity_tables)   # indices of tables whose first cell is always a label
         self.src = text or ""
         self.clauses: list[Clause] = []
         self._page_starts = []
@@ -334,14 +336,17 @@ class ClauseIndex:
             pos = pos + mm.end()
 
     def _add_table_rows(self, tables):
-        for tb in tables:
+        for ti, tb in enumerate(tables):
             for row in tb:
                 cells = [c for c in row if c and c.strip()]
                 if len(cells) < 2:
                     continue
                 first = cells[0].strip().strip("*").strip()
                 lab = None
-                if re.fullmatch(r"(?i)notes?", first) and re.fullmatch(r"\d{1,3}[A-Z]?", cells[1].strip()):
+                if ti in self._entity_tables:      # model entities: name / tag is the citable label
+                    lab = first
+                    body = " | ".join(cells[1:])
+                elif re.fullmatch(r"(?i)notes?", first) and re.fullmatch(r"\d{1,3}[A-Z]?", cells[1].strip()):
                     lab = f"Note {cells[1].strip()}"
                     body = " | ".join(cells[2:])
                 elif _ROW_LABEL.match(first) and len(first) <= 12:
@@ -709,7 +714,8 @@ def verify_value(clause_text: str, value) -> ValueCheck:
 def index_document(rec) -> ClauseIndex:
     """ClauseIndex for an inventory DocRecord (uses its extracted text, pages and tables)."""
     dt = rec.doctext
-    ix = ClauseIndex(dt.text if dt else "", dt.pages if dt else None, dt.tables if dt else None, rec.name)
+    ix = ClauseIndex(dt.text if dt else "", dt.pages if dt else None, dt.tables if dt else None, rec.name,
+                     entity_tables=tuple(dt.meta.get("entity_tables", ())) if dt else ())
     if dt is not None and dt.ocr_pages:
         for c in ix.clauses:
             c.ocr = c.page in dt.ocr_pages or (c.page is None and dt.provenance == "ocr")
