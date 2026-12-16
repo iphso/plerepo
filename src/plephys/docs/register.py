@@ -126,7 +126,7 @@ def _numbers_in(value) -> int:
 
 
 def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: int = 3,
-              max_numbers: int = 8) -> RowCheck:
+              max_numbers: int = 8, single_value: bool = True) -> RowCheck:
     rc = RowCheck(index, row, "ok")
     docs = corpus.find(row.document)
     if not docs:
@@ -201,6 +201,11 @@ def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: 
     nnum = _numbers_in(value)
     if nnum > max_numbers:
         rc.warnings.append(f"{nnum} numbers in one row (cap {max_numbers})")
+    elif single_value and _numbers_in(row.value) > 1:
+        # graders compare a row's numbers with the value the clause sets; extra constants, formulas
+        # and side values are the commonest way a correct citation becomes a wrong row
+        rc.warnings.append(f"{_numbers_in(row.value)} numbers in the value: keep the one value this "
+                           "requirement sets; give other values their own rows")
     if texts and value not in (None, ""):
         vc = _cl.verify_value("\n".join(texts), value)
         rc.value_check = vc
@@ -237,10 +242,11 @@ def dedupe(rows: list[RegisterRow], corpus: Corpus | None = None) -> tuple[list[
 
 
 def validate_register(rows, corpus: Corpus, *, max_clauses: int = 3, max_numbers: int = 8,
-                      cap_rows: int | None = None) -> RegisterReport:
+                      cap_rows: int | None = None, single_value: bool = True) -> RegisterReport:
     """Check every row (see module doc). ``rows``: RegisterRow objects or dicts with register columns."""
     rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
-    checks = [check_row(corpus, r, i, max_clauses=max_clauses, max_numbers=max_numbers) for i, r in enumerate(rows)]
+    checks = [check_row(corpus, r, i, max_clauses=max_clauses, max_numbers=max_numbers,
+                        single_value=single_value) for i, r in enumerate(rows)]
     _, dups = dedupe(rows, corpus)
     for a, b in dups:
         checks[b].warnings.append(f"duplicate of row {a}")

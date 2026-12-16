@@ -102,10 +102,14 @@ How to work:
   properties, and project criteria. A family of checks whose input is not registered loses its
   credit even if the check passes. One document per row; numbers written plainly (3941.02, never
   3,941.02 -- a separator turns one number into two and the row is wrong), current revisions only.
-  Put in a row only numbers the cited clause itself states (or their unit conversions); values you
-  derive (computed loads, ratios, converted model coordinates) belong in the calculations, not in a
-  register row. Cite a clause the document actually has (section, note, table, schedule row); for
-  data that lives only in a model file, prefer the drawing / schedule / report that states it.
+  The value cell holds the ONE value the requirement sets (the limit, factor, quantity or position),
+  written as the clause states it -- not the clause's other constants, not a formula, not a value
+  you derived (computed loads, ratios, converted coordinates belong in the calculations). Each
+  extra number is one more chance for the row to be judged wrong: a clause that sets several values
+  you use gets one row per value, same citation. Cite a clause the document actually has (section,
+  note, table / schedule row, drawing note) -- and cite the model file itself (its entity name or
+  tag as the clause) for every position, height or count you took from it, in addition to any
+  drawing that repeats it. Keep table and catalogue rows you rely on (one row per entry used).
   Rules without numbers (zoning, opening, attachment, detailing, procurement rules) need their own
   rows too: the families they govern are forfeited without them.
 - Write a checker script that tests the design against EVERY register row, for every item
@@ -263,7 +267,9 @@ Review procedure:
    product properties; project criteria) -- list each missing input as HARD. Run
    plephys.docs.register.validate_register and register_coverage on it (see the system notes):
    list every WRONG row you confirm by reading the clause (thousands separators, numbers the
-   clause does not state, clauses the document does not have) and every uncovered requirement
+   clause does not state, clauses the document does not have), every value cell carrying more
+   than the one value its requirement sets (split it), every position / height / count taken from
+   a model file without a row citing that model entity, and every uncovered requirement
    that applies as HARD.
    Recompute every declared governing case from the checks and flag any that disagree.
 4. Check that deliverables are where, named and formatted as the instruction asks and agree

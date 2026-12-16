@@ -261,6 +261,16 @@ def test_thousands_separator_is_wrong(corpus, tmp_path):
     assert read_register(p)[0].value == "cap $310000; 3941.02 ft; 1,2"
 
 
+def test_multi_number_value_warns(corpus):
+    one = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph")], corpus).checks[0]
+    assert not any("numbers in the value" in w for w in one.warnings)
+    many = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph; 0.85; 3")], corpus).checks[0]
+    assert any("3 numbers in the value" in w for w in many.warnings)
+    off = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph; 0.85")], corpus,
+                            single_value=False).checks[0]
+    assert not any("numbers in the value" in w for w in off.warnings)
+
+
 def test_family_revision_warning(corpus):
     rc = validate_register([RegisterRow("S-CRIT-01", "4.1", "115 mph")], corpus).checks[0]
     assert rc.verdict == "warn" and any("Rev 3" in w for w in rc.warnings)
