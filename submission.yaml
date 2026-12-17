@@ -1,11 +1,8 @@
 # plerepo harness: Claude Code driving the task container through MCP, with plephys
 # (deterministic, unit-checked engineering calculations) as a tool server and as a Python
 # library installed into the task container.
-#
-# Local practice runs use anthropic/claude-opus-5-5 (a Claude subscription token works: see
-# serve.py). Submissions must switch to google-cloud/claude-opus-5-5; nothing else changes.
 name: plerepo
-model_api: anthropic/claude-opus-5-5
+model_api: google-cloud/claude-opus-5-5
 install: bash {src}/install.sh
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:

@@ -348,7 +348,14 @@ def model_env(home: pathlib.Path, relay: taskbridge.Relay) -> dict[str, str]:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = key
         if env.get("ANTHROPIC_BASE_URL", "").rstrip("/") == "https://api.anthropic.com":
             env.pop("ANTHROPIC_BASE_URL")
-    env.update(HOME=str(home), DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1",
+    # Only the declared model may be called (the gateway answers 403 to any other), so
+    # Claude Code's background and subagent model aliases all resolve to it.
+    model = env.get("MODEL_NAME", "claude-opus-5-5")
+    for alias in ("ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                  "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                  "CLAUDE_CODE_SUBAGENT_MODEL"):
+        env[alias] = model
+    env.update(HOME=str(home), DISABLE_AUTOUPDATER="1", API_FORCE_IDLE_TIMEOUT="0", DISABLE_TELEMETRY="1",
                DISABLE_ERROR_REPORTING="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                IS_SANDBOX="1", PATH="/opt/harness/node/bin:" + env.get("PATH", "/usr/bin:/bin"))
     return relay.env(env)
