@@ -123,6 +123,21 @@ def test_breadth_first_and_late_documents(corpus):
            [RegisterRow("AL-02", "1.1", "120 mph")]
     rep = validate_register(rows, corpus, front=3)
     assert rep.late_docs and rep.late_docs[0][1] == 4 and "breadth_first" in rep.order
+    assert not rep.enumeration
     ordered = breadth_first(rows, corpus)
     assert [r.document for r in ordered[:2]] == ["PC-01", "AL-02"]
     assert not validate_register(ordered, corpus, front=3).late_docs
+
+
+def test_enumerated_rows_are_reported(corpus):
+    from plephys.docs.register import RegisterRow, enumerations, validate_register
+    rows = [RegisterRow(document="PC-01", clause=f"P{i}", requirement=f"Panel P{i} thickness {200 + i} mm",
+                        value=f"{200 + i}") for i in range(5)]
+    rows.append(RegisterRow(document="PC-01", clause="2.1", requirement="Deck span limit", value="6"))
+    rep = validate_register(rows, corpus)
+    assert [ix for *_, ix in rep.enumerations] == [[0, 1, 2, 3, 4]]
+    assert "5 rows list repeated elements" in rep.enumeration and "enumeration" in rep.format()
+    # rows citing the same clause are repeats, not an enumeration
+    same = [RegisterRow(document="PC-01", clause="2.1", requirement=f"Panel P{i} thickness", value="1")
+            for i in range(5)]
+    assert not enumerations(validate_register(same, corpus).checks)

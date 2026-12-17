@@ -649,3 +649,25 @@ def test_uplift_reactions_sidelaps_and_tables():
     g = dk.gravity_check(Q_(60, "psf"), Q_(6, "ft"), Q_(0.192, "inch**3/ft"), Q_(40, "ksi"), Q_(29500, "ksi"),
                          Q_(0.169, "inch**4/ft"), R_end_allow=Q_(1180, "plf"))
     assert g["ok"] and g["bending_ratio"] == pytest.approx(60 / 106.44, rel=1e-3)
+
+
+def test_relative_deflection_references():
+    # frame lines of unequal stiffness at both ends, load in y: the roof translates and rotates in plan
+    m = di.PlaneDiaphragm.uniform(100, 60, 5.0)
+    m.set_membrane(Q_(2900, "kip/ft"), Q_(13920, "kip/ft"), Q_(10.0, "kip/inch"))
+    EA = Q_(3.0, "inch**2") * Q_(29000, "ksi")
+    for p0, p1 in [((0, 0), (100, 0)), ((0, 60), (100, 60))]:
+        m.add_bar_line(p0, p1, EA, "chord")
+    m.add_spring(50, 0, "x", Q_(500, "kip/inch"), "S")
+    for y in (15, 45):
+        m.add_spring(0, y, "y", Q_(50, "kip/inch"), "W")
+        m.add_spring(100, y, "y", Q_(400, "kip/inch"), "E")
+    m.add_total_area_load(Fy=Q_(40, "kip"))
+    r = m.solve()
+    el = r.support_displacements("y")
+    assert set(el) == {"W", "E"} and el["W"][0] > el["E"][0] > 0
+    line, mean, wtd = (mag(r.relative_deflection("y", reference=k), "inch") for k in ("line", "mean", "weighted"))
+    assert 0 < line < mean < wtd      # the weighted reference keeps the rotation: an envelope
+    assert mag(r.relative_deflection("y"), "inch") == pytest.approx(mean)
+    with pytest.raises(ValueError):
+        r.relative_deflection("y", reference="max")

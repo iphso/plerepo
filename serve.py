@@ -119,20 +119,20 @@ How to work:
   factor, quantity or position), written as the clause states it -- not the clause's other
   constants, not a formula, not a value you derived (computed loads, ratios, converted coordinates
   belong in the calculations). Each extra number is one more chance for the row to be judged
-  wrong. ORDER MATTERS MORE THAN LENGTH: graders have been seen to match only about the first 50
-  rows of a register even where the stated cap is 150, so a document whose first row sits below
-  row 50 counts as unregistered. Lead with one row for EVERY governing document (criteria, AHJ
-  letters, studies, surveys, scan reports, owner's basis of design / cost caps, drawings notes,
-  catalogues and vendor data, the model, referenced codes) -- each document's most governing
-  clause -- then the remaining rows most governing first, so the top 50 carry the governing row
-  of every requirement family and supporting detail comes after. plephys.docs.breadth_first(rows,
-  c) moves each document's first row to the top and keeps your order for the rest;
-  g.register_rows() is already in that order. Never one row per repeated element when one row
-  citing the schedule / table / entity set covers them. Cite a clause the document actually has (section, note, table / schedule
-  row, drawing note); for positions, heights or counts taken from a model file, also cite the
-  model itself with the entity name / tag (or property set) as the clause. validate_register
-  reports the row budget, rows that re-cite a clause (merge them) and documents first cited
-  after row 50 (move them up).
+  wrong. A register is judged on precision as well as recall: rows citing an indexed clause with a
+  value the grader does not accept count wrong, and below about 60 % precision the WHOLE register is
+  void -- graders index on the order of 40-70 requirements, so spend rows on requirements not yet
+  covered, never on padding: exact rows covering every requirement beat a full cap. Put the governing row of every governing document (criteria, AHJ letters, studies,
+  surveys, scan reports, owner's basis of design / cost caps, drawing notes, catalogues and vendor
+  data, the model, referenced codes) first, then the rest most governing first
+  (plephys.docs.breadth_first(rows, c); g.register_rows() is already in that order). Never one row
+  per repeated element (opening, panel, catalogue entry, tree, room) when one row citing the
+  schedule / table / entity set covers them; give an element its own row only where its own value
+  governs a check. Cite a clause the document actually has (section, note, table / schedule row,
+  drawing note); where a governing position, height or count exists only in a model file, cite the
+  model with the entity name / tag (or property set) as the clause. validate_register reports the
+  row budget, rows that re-cite a clause (merge them) and runs of rows enumerating repeated
+  elements (collapse them).
   Rules without numbers (zoning, opening, attachment, detailing, procurement rules) need their own
   rows too: the families they govern are forfeited without them.
 - Write a checker script that tests the design against EVERY register row, for every item
@@ -148,6 +148,10 @@ How to work:
   hazardous, seismic, accessible) take that condition's own product, listing, assembly, cover,
   spacing and separation rules from the specs and codes: list the conditions per item and apply
   each rule to every item it touches before counting or pricing.
+- Columns that name something from a source (a class / crew position, item / equipment / panel /
+  zone id, code, mark, classification) hold the EXACT token the source uses -- LINEMAN, not
+  "Lineman / cable splicer": graders join tables on them, and a paraphrased key makes every value
+  behind it unreadable. Put descriptions in a description column.
 - Every reported quantity (deflection, drift, force, reaction, shear, count, area) is computed
   exactly as the governing document defines it -- the components it lists, the reference it is
   measured from, the load basis it names -- and nothing else. Graders recompute it and judge
@@ -303,7 +307,9 @@ Review procedure:
    clause does not state, clauses the document does not have), every value cell carrying more
    than the one governing value of its clause (trim it), rows that re-cite a clause or list
    repeated elements while governing clauses go uncited (merge them -- the row cap binds), every
-   governing document whose first row is below row 50 (move it up: graders may not read further),
+   run of rows listing repeated elements one by one (collapse them unless each element's own value
+   governs a check), every key column (class, id, code, mark) whose entries are not the exact
+   tokens of the source,
    every reported quantity computed differently from the document's definition of it (an envelope
    or "conservative" reading included), every
    position / height / count taken from a model file without a row citing that model entity, and

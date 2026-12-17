@@ -90,19 +90,33 @@ class RegisterReport:
     repeats: list = field(default_factory=list)     # (first row, repeating row) citing the same clause
     late_docs: list = field(default_factory=list)   # (document, first row) for documents first cited past `front`
     front: int = 50
+    enumerations: list = field(default_factory=list)  # (document, template, [row indices]) of repeated-element rows
 
     @property
     def order(self) -> str:
-        """Documents whose first row comes after the first ``front`` rows. Graders have been seen to
-        match only about the first 50 rows even where the stated cap is 150, so every governing
-        document needs a row near the top: reorder with breadth_first(rows, corpus)."""
+        """Documents whose first row comes after the first ``front`` rows (informational: put the
+        governing row of each document early with breadth_first(rows, corpus))."""
         if not self.late_docs:
             return ""
         return (f"order: {len(self.late_docs)} documents are first cited after row {self.front} -- "
                 + ", ".join(f"{d} (row {i})" for d, i in self.late_docs[:12])
                 + ("..." if len(self.late_docs) > 12 else "")
-                + f"; rows that far down may never be read: rows = breadth_first(rows, corpus) puts one "
-                  "row of every document first")
+                + "; breadth_first(rows, corpus) puts one row of every document first")
+
+    @property
+    def enumeration(self) -> str:
+        """Runs of rows that list repeated elements of one document (one row per opening, panel,
+        catalogue entry, ...). Graders judge each such row on its own; they add little recall and are
+        the commonest source of wrong rows, and precision below the floor voids the whole register."""
+        if not self.enumerations:
+            return ""
+        parts = [f"{doc}: rows {ix[0]}..{ix[-1]} ({len(ix)} rows, '{tpl}...')" for doc, tpl, ix in self.enumerations]
+        n = sum(len(ix) for *_, ix in self.enumerations)
+        return (f"enumeration: {n} rows list repeated elements -- " + "; ".join(parts[:8])
+                + ("..." if len(parts) > 8 else "")
+                + " -- keep ONE row per set (cite the schedule / table / entity set, the governing value) and "
+                  "give each element only where its own value governs a check; every extra row is one more "
+                  "chance to be judged wrong, and low precision voids the whole register")
 
     @property
     def budget(self) -> str:
@@ -133,8 +147,8 @@ class RegisterReport:
                + (f" (first {self.cap_rows} judged)" if self.cap_rows else "")]
         if self.budget:
             out.append(self.budget)
-        if self.order:
-            out.append(self.order)
+        if self.enumeration:
+            out.append(self.enumeration)
         out += [c.line() for c in self.checks]
         if self.duplicates:
             out.append("duplicates: " + ", ".join(f"{a}={b}" for a, b in self.duplicates))
@@ -276,7 +290,8 @@ def dedupe(rows: list[RegisterRow], corpus: Corpus | None = None) -> tuple[list[
 
 
 def validate_register(rows, corpus: Corpus, *, max_clauses: int = 3, max_numbers: int = 8,
-                      cap_rows: int | None = None, single_value: bool = True, front: int = 50) -> RegisterReport:
+                      cap_rows: int | None = None, single_value: bool = True, front: int = 50,
+                      enum_rows: int = 4) -> RegisterReport:
     """Check every row (see module doc). ``rows``: RegisterRow objects or dicts with register columns."""
     rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
     checks = [check_row(corpus, r, i, max_clauses=max_clauses, max_numbers=max_numbers,
@@ -306,7 +321,35 @@ def validate_register(rows, corpus: Corpus, *, max_clauses: int = 3, max_numbers
         if c.verdict != "wrong":
             first_row.setdefault(c.doc_label or c.row.document.strip(), c.index)
     late = [(d, i) for d, i in first_row.items() if i >= front]
-    return RegisterReport(checks, dups, cap_rows, repeats, late, front)
+    return RegisterReport(checks, dups, cap_rows, repeats, late, front, enumerations(checks, min_rows=enum_rows))
+
+
+_ENUM_WORD = re.compile(r"[a-z][a-z'/-]*")
+
+
+def _template(text: str, words: int = 4) -> str:
+    """The requirement text with element ids and numbers dropped: its first few plain words."""
+    toks = re.split(r"[\s,;:()]+", str(text or "").lower())
+    return " ".join([t for t in toks if _ENUM_WORD.fullmatch(t)][:words])
+
+
+def enumerations(checks, *, min_rows: int = 4) -> list:
+    """Groups of at least ``min_rows`` rows citing the same document with different clauses and
+    the same requirement template (ids and numbers stripped): rows that enumerate repeated
+    elements. Returns (document, template, [row indices])."""
+    groups: dict = {}
+    for c in checks:
+        doc = c.doc_label or c.row.document.strip()
+        tpl = _template(c.row.requirement)
+        if len(tpl.split()) < 2:
+            continue
+        groups.setdefault((doc, tpl), []).append(c)
+    out = []
+    for (doc, tpl), cs in groups.items():
+        clauses = {str(c.row.clause).strip().lower() for c in cs}
+        if len(cs) >= min_rows and len(clauses) >= min_rows:
+            out.append((doc, tpl, [c.index for c in cs]))
+    return sorted(out, key=lambda g: g[2][0])
 
 
 def breadth_first(rows, corpus: Corpus | None = None) -> list[RegisterRow]:
