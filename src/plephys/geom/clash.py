@@ -22,6 +22,10 @@ Method
 - Broad phase: sort-and-sweep on inflated AABBs along x.
 
 Coordinates are plain numbers in ``unit``; tolerance / clearance are length quantities.
+
+ifc_mesh_clash() checks a WRITTEN IFC model on its tessellated solids with IfcOpenShell's own clash
+tree, the way BIM clash gates do: its collision test has no tolerance at all, so faces that are
+sunk into each other by even 0.1 mm clash, while exactly coincident faces do not.
 """
 
 from __future__ import annotations
@@ -435,3 +439,51 @@ def polyline_to_segments(points: list, width: float, height: float, group: str =
         if pad:
             el["extend"] = -pad                       # pad grows the cross-section, not the length
     return out
+
+
+def ifc_mesh_clash(path, tolerance="2 mm", ignore_classes=("IfcFeatureElement",),
+                   max_results: int = 500) -> dict:
+    """Solid clashes between every pair of elements of a written IFC model, on the real meshes.
+
+    Runs both IfcOpenShell detectors that BIM clash gates use and unions them:
+      "intersection"  protrusion deeper than ``tolerance``;
+      "collision"     triangles of two solids cross AT ANY DEPTH (touching faces are allowed). This
+                      one ignores the tolerance: a joint "sunk" 0.1 mm for contact is a clash.
+    Segments must therefore end on EXACTLY the coordinate of the face they meet (same number, 0
+    overlap); connectivity checks accept touching faces.
+    Returns {"ok", "n", "clashes": [{"a","b","class_a","class_b","tests"}], "elements": n}.
+    Needs ifcopenshell with the BVH clash tree (0.8.x)."""
+    import ifcopenshell
+    import ifcopenshell.geom as geom
+    f = ifcopenshell.open(str(path))
+    els = [e for e in f.by_type("IfcElement")
+           if e.Representation is not None and not any(e.is_a(c) for c in ignore_classes)]
+    if len(els) < 2:
+        return {"ok": True, "n": 0, "clashes": [], "elements": len(els)}
+    tree = geom.tree()
+    it = geom.iterator(geom.settings(), f, 1, include=els)
+    if not it.initialize():
+        raise RuntimeError("no element of the model has geometry that can be tessellated")
+    try:
+        while True:
+            tree.add_element(it.get())
+            if not it.next():
+                break
+    except RuntimeError as e:
+        raise RuntimeError(f"ifcopenshell {ifcopenshell.version} has no mesh clash tree ({e}); "
+                           "run this in an environment with ifcopenshell 0.8.x") from e
+    tol_m = float(L(tolerance, "m", "tolerance"))
+    found: dict = {}
+    for test, res in (("intersection", tree.clash_intersection_many(els, els, tolerance=tol_m, check_all=False)),
+                      ("collision", tree.clash_collision_many(els, els, allow_touching=False))):
+        for c in res:
+            ga, gb = c.a.get_argument(0), c.b.get_argument(0)
+            if ga == gb:
+                continue
+            d = found.setdefault(frozenset((ga, gb)), {
+                "a": c.a.get_argument(2) or ga, "b": c.b.get_argument(2) or gb,
+                "class_a": c.a.is_a(), "class_b": c.b.is_a(), "tests": []})
+            if test not in d["tests"]:
+                d["tests"].append(test)
+    out = sorted(found.values(), key=lambda d: (d["a"], d["b"]))
+    return {"ok": not out, "n": len(out), "clashes": out[:max_results], "elements": len(els)}

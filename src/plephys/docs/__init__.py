@@ -26,7 +26,7 @@ from .currency import Corpus, Resolution, build_corpus, classify_status_text, gr
 from .extract import DocText, extract
 from .graph import ConstraintGraph, GapReport, Requirement
 from .inventory import DocRecord, Evidence, format_table, identify, inventory
-from .register import (Hit, RegisterReport, RegisterRow, RowCheck, breadth_first, check_row, dedupe, find_requirement,
+from .register import (Hit, RegisterReport, RegisterRow, RowCheck, breadth_first, check_row, dedupe, draft_register, find_requirement,
                        read_register, register_coverage, validate_register, write_register)
 from .revision import Rev, compare, find_dates, parse_date, parse_revision
 
@@ -34,6 +34,6 @@ __all__ = [
     "ClauseIndex", "Clause", "LookupResult", "index_document", "lookup", "parse_numbers", "verify_value",
     "ConstraintGraph", "GapReport", "Requirement", "Corpus", "Resolution", "build_corpus", "classify_status_text", "group_families", "DocText", "extract",
     "DocRecord", "Evidence", "format_table", "identify", "inventory", "Hit", "RegisterReport", "RegisterRow",
-    "RowCheck", "breadth_first", "check_row", "dedupe", "find_requirement", "read_register", "register_coverage", "validate_register",
+    "RowCheck", "breadth_first", "check_row", "dedupe", "draft_register", "find_requirement", "read_register", "register_coverage", "validate_register",
     "write_register", "Rev", "compare", "find_dates", "parse_date", "parse_revision",
 ]

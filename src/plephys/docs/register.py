@@ -174,7 +174,7 @@ def _numbers_in(value) -> int:
 
 
 def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: int = 3,
-              max_numbers: int = 8, single_value: bool = True) -> RowCheck:
+              max_numbers: int = 8, single_value: bool = False) -> RowCheck:
     rc = RowCheck(index, row, "ok")
     docs = corpus.find(row.document)
     if not docs:
@@ -215,7 +215,8 @@ def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: 
         rc.problems.append("no clause given")
         return rc
     if len(cites) > max_clauses:
-        rc.warnings.append(f"{len(cites)} clauses in one row (cap {max_clauses})")
+        rc.verdict = "wrong"
+        rc.problems.append(f"{len(cites)} clauses in one row (cap {max_clauses}): split it, one row per clause")
     ix = corpus.clause_index(doc)
     texts = []
     for c in cites:
@@ -248,7 +249,8 @@ def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: 
                            "numbers: write " + seps[0].replace(",", "") + ")")
     nnum = _numbers_in(value)
     if nnum > max_numbers:
-        rc.warnings.append(f"{nnum} numbers in one row (cap {max_numbers})")
+        rc.verdict = "wrong"
+        rc.problems.append(f"{nnum} numbers in one row (cap {max_numbers}): keep the clause's governing ones")
     elif single_value and _numbers_in(row.value) > 1:
         # graders compare a row's numbers with the value the clause sets; extra constants, formulas
         # and side values are the commonest way a correct citation becomes a wrong row
@@ -290,7 +292,7 @@ def dedupe(rows: list[RegisterRow], corpus: Corpus | None = None) -> tuple[list[
 
 
 def validate_register(rows, corpus: Corpus, *, max_clauses: int = 3, max_numbers: int = 8,
-                      cap_rows: int | None = None, single_value: bool = True, front: int = 50,
+                      cap_rows: int | None = None, single_value: bool = False, front: int = 50,
                       enum_rows: int = 4) -> RegisterReport:
     """Check every row (see module doc). ``rows``: RegisterRow objects or dicts with register columns."""
     rows = [r if isinstance(r, RegisterRow) else row_from_dict(r) for r in rows]
@@ -503,6 +505,9 @@ _STATUS_ROW = re.compile(r"(?i)\b(?:superseded|cancell?ed|withdrawn|void)\b[^.]{
                          r"|\bfor (?:information|reference|record) only\b|\barchive only\b")
 
 
+_DOTTED = re.compile(r"\d+(?:-\d+)?(?:\.\d+)+(?:\.[a-z])?")
+
+
 class CoverageReport(list):
     """register_coverage result: a list of open-clause dicts plus a grouped, readable format()."""
 
@@ -529,13 +534,17 @@ class CoverageReport(list):
 
 
 def register_coverage(rows, corpus: Corpus, *, numbers_only: bool = False, skip_kinds=("ifc", "json"),
-                      documents: list | None = None, max_results: int = 500) -> CoverageReport:
+                      documents: list | None = None, max_results: int = 500,
+                      brief_clauses: int = 150) -> CoverageReport:
     """Normative clauses of the current project documents that NO register row cites.
 
     A clause is a candidate when its own text reads as a requirement (shall / must / not less than /
     maximum / only / prohibited / governs ...) -- with numbers_only, only those that also state a number.
-    It counts as covered when a row cites that document family and that clause (or its direct parent
-    or child). Superseded / non-citable documents are skipped; ``documents`` limits the check to
+    In a document of at most ``brief_clauses`` clauses (criteria, letters, studies, schedules: the
+    project's own) every clause that states a number is a candidate too, whatever its wording.
+    It counts as covered only when a row cites that document family and THAT clause: graders index
+    requirements at the clause number that states them, so a row citing the parent (3.7.8) or a
+    sibling does not register 3.7.8.1. Superseded / non-citable documents are skipped; ``documents`` limits the check to
     the documents named (resolved like a register's document cell, or by label / path substring);
     a name that matches no document raises ValueError rather than reporting nothing open.
     Returns [{"document", "clause", "title", "numbers", "text"}], documents with the fewest open
@@ -584,22 +593,26 @@ def register_coverage(rows, corpus: Corpus, *, numbers_only: bool = False, skip_
             ix = corpus.clause_index(rec)
         except Exception:                                # unreadable / unsupported document
             continue
+        printed = rec.text or ""
+        brief = len(ix.clauses) <= brief_clauses         # a project document: values stated plainly bind too
         for cl in ix.clauses:
             txt = " ".join(cl.own_text.split())
-            if not txt or not _NORMATIVE.search(txt) or re.search(r"\.{5,}|…{2,}", txt):
-                continue                                 # not normative, or a table-of-contents line
+            if not txt or re.search(r"\.{5,}|…{2,}", txt):
+                continue                                 # empty, or a table-of-contents line
+            norm = _NORMATIVE.search(txt)
+            if not norm and not (brief and _cl.parse_numbers(txt, mask=False)):
+                continue
             if _STATUS_ROW.search(txt):
                 continue                                 # a transmittal / log row about a document's status
             nums = len(_cl.parse_numbers(txt, mask=False))
             if numbers_only and not nums:
                 continue
             lab = cl.label
-            parent = lab.rsplit(".", 1)[0] if "." in lab else None
-            if lab in cov or _cl.key(lab) in cov or (parent and (parent in cov or _cl.key(parent) in cov)) \
-                    or any(c.startswith(lab + ".") for c in cov):
+            if _DOTTED.fullmatch(lab) and lab not in printed:
+                continue                                 # label composed by the parser (a list item), not printed
+            if lab in cov or _cl.key(lab) in cov:        # its own row only: a parent or a sibling does not count
                 continue
-            m = _NORMATIVE.search(txt)
-            a = max(0, txt.rfind(".", 0, m.start()) + 1)
+            a = max(0, txt.rfind(". ", 0, norm.start()) + 1) if norm else 0
             out.append({"document": rec.label(), "clause": lab, "title": cl.title, "numbers": nums,
                         "text": txt[a: a + 220].strip()})
     # project documents (few requirements each) before long reference standards
@@ -611,3 +624,36 @@ def register_coverage(rows, corpus: Corpus, *, numbers_only: bool = False, skip_
     rep = CoverageReport(out[:max_results])
     rep.truncated = len(out) > max_results
     return rep
+
+
+_UNIT = (r"(?:%|°\s?[FC]?|(?:mm|cm|m|km|in|inch(?:es)?|ft|feet|mi|psf|psi|ksi|ksf|pcf|plf|klf|kips?|lbs?|lbf|tons?|kPa|MPa|kN|Pa"
+         r"|mph|fps|cfm|gpm|gal|L/s|m/s|kVA|kW|MW|kV|V|kA|A|Hz|ohms?|days?|hours?|hrs?|h|min(?:utes)?|s|years?|yrs?"
+         r"|mg/L|ppm|dBA?|ga|gage|sq\.? ?ft|sf|cy|USD|EA|LF)(?![A-Za-z]))")
+_MEASURE = re.compile(r"(?<![\w.])[-+]?\d[\d,]*(?:\.\d+)?(?:\s*/\s*\d+)?(?![\w.]*[\w])(?:[\s-]?" + _UNIT + ")?"
+                      r"|(?<![\w.])[-+]?\d+(?:\.\d+)?" + _UNIT)
+
+
+def draft_register(corpus: Corpus, documents: list | None = None, *, rows=(), max_numbers: int = 6,
+                   words: int = 14, max_results: int = 400) -> list[RegisterRow]:
+    """A first register: one row for EVERY normative clause no row of ``rows`` cites yet, at the
+    clause number that states it, the value cell holding the numbers that clause itself prints.
+
+    Use it AFTER writing the register from your own reading, as draft_register(c, rows=mine), to add
+    what you skipped; it does not know which numbers govern. It is a draft to EDIT, not to file: go through it row by row, delete what does not apply to this
+    scope (keep anything that binds an item, even without a number), reword the requirement, trim
+    the value to the governing numbers, then add the inputs that live in schedules, drawings and
+    models. Documents with few clauses (usually the project's own) come first; narrow a long
+    reference standard with documents=[...]. Same clause filter as register_coverage()."""
+    out = []
+    for o in register_coverage(rows, corpus, documents=documents, max_results=max_results):
+        text = re.sub(r"^\s*(?:(?:note|table|section|§)\s*)?" + re.escape(re.sub(r"(?i)^(?:note|table)\s+", "", o["clause"])) + r"[.):]?\s+",
+                      "", o["text"], flags=re.I)
+        vals = []
+        for m in _MEASURE.finditer(text):
+            v = " ".join(m.group(0).replace(",", "").split())
+            if v and v not in vals:
+                vals.append(v)
+        w = text.split()
+        out.append(RegisterRow(document=o["document"], clause=o["clause"], value="; ".join(vals[:max_numbers]),
+                               requirement=" ".join(w[:words]) + (" ..." if len(w) > words else "")))
+    return out

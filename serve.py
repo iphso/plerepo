@@ -93,8 +93,11 @@ network per service reaching its drawn entry point, and hard clashes between ANY
 two segments of one run). Model clash gates count every pair of solids overlapping > tolerance,
 also consecutive segments of one service at a bend or tee: segments must butt (end on the other's
 face), never run through the corner -- build runs with polyline_to_segments(joints="butt") and
-write the IFC with exactly those end points. Run the final check on the WRITTEN model
-(overhead_check(ifc_overhead_elements("model.ifc"))), not on the script's own element lists.
+write the IFC with exactly those end points. Faces that meet share EXACTLY the same coordinate: never
+"sink" a joint by 0.1 mm for contact -- mesh clash tests count any interpenetration, whatever the
+stated tolerance. Run the final checks on the WRITTEN model: overhead_check(ifc_overhead_elements(
+"model.ifc")) and plephys.geom.clash.ifc_mesh_clash("model.ifc") (must be n = 0; run it in the task
+container), not on the script's own element lists.
 
 How to work:
 - Read the whole instruction, then inventory and read the project files it points to (drawings,
@@ -115,14 +118,22 @@ How to work:
   properties, and project criteria. A family of checks whose input is not registered loses its
   credit even if the check passes. One document per row; numbers written plainly (3941.02, never
   3,941.02 -- a separator turns one number into two and the row is wrong), current revisions only.
-  ONE row per clause, and its value cell holds the ONE governing value that clause sets (the limit,
-  factor, quantity or position), written as the clause states it -- not the clause's other
-  constants, not a formula, not a value you derived (computed loads, ratios, converted coordinates
-  belong in the calculations). Each extra number is one more chance for the row to be judged
-  wrong. A register is judged on precision as well as recall: rows citing an indexed clause with a
-  value the grader does not accept count wrong, and below about 60 % precision the WHOLE register is
-  void -- graders index on the order of 40-70 requirements, so spend rows on requirements not yet
-  covered, never on padding: exact rows covering every requirement beat a full cap. Put the governing row of every governing document (criteria, AHJ letters, studies,
+  ONE row per clause, at the clause number that states the requirement: a row citing the parent
+  (3.7.8) or a sibling does not register 3.7.8.1. Go through every section you rely on clause by
+  clause and give each clause that binds this scope its own row, also the ones without a number
+  and the ones that look obvious; a missing one forfeits every item it governs. Rows citing a real
+  clause with its own numbers are neutral at worst, so do not thin the register for "precision".
+  What makes a row WRONG is a number the clause does not state, a superseded or foreign document, a
+  clause the document does not have, or a row carrying more than 3 clauses, 8 numbers or one
+  document. The value cell therefore holds the governing numbers the clause itself prints (limit,
+  factor, rate, quantity -- up to a handful, as written), never your design's results (computed
+  loads, capacities, chosen sizes, ratios): those belong in the calculations. Write the
+  register from your own reading, then find what you skipped with plephys.docs.draft_register(c,
+  rows=mine, documents=[...]): one draft row per clause you do not cite yet, project documents
+  first; keep every one that binds this scope (reword it, set its governing value), drop the rest,
+  and repeat for each code or standard section you relied on. If the task states its own register
+  rules or a row cap, those win; when a cap binds, put project documents and hard requirements
+  first. Put the governing row of every governing document (criteria, AHJ letters, studies,
   surveys, scan reports, owner's basis of design / cost caps, drawing notes, catalogues and vendor
   data, the model, referenced codes) first, then the rest most governing first
   (plephys.docs.breadth_first(rows, c); g.register_rows() is already in that order). Never one row
@@ -131,8 +142,8 @@ How to work:
   governs a check. Cite a clause the document actually has (section, note, table / schedule row,
   drawing note); where a governing position, height or count exists only in a model file, cite the
   model with the entity name / tag (or property set) as the clause. validate_register reports the
-  row budget, rows that re-cite a clause (merge them) and runs of rows enumerating repeated
-  elements (collapse them).
+  row budget, rows that re-cite a clause and runs of rows enumerating repeated elements (collapse
+  those).
   Rules without numbers (zoning, opening, attachment, detailing, procurement rules) need their own
   rows too: the families they govern are forfeited without them.
 - Write a checker script that tests the design against EVERY register row, for every item
@@ -220,6 +231,47 @@ How to work:
   project forbids; text for work, products or studies the scope excludes or assigns to others
   (other task orders, contracts, owner-furnished items) deleted or stated as excluded; and every project requirement that applies to a section must appear in it as
   an explicit, checkable statement with the governing value.
+- Written determinations (memos, reviews, dispositions, verification notes, test / release packages,
+  estimates) are graded statement by statement: a finding you made but did not write down, or wrote
+  as a hedge, earns nothing. Before drafting, list every question the request asks and every item
+  the governing procedure enumerates (each screen, criterion, condition, checklist line, required
+  memo field), and give each one its own plain sentence with the call and its basis:
+  * Every enumerated item gets its own determination, in its own section. An item whose input is
+    not on file is INCONCLUSIVE (name the missing record) -- not "not applied", not omitted. Then
+    apply the consequence the procedure attaches to an inconclusive or failed item to the overall
+    disposition; one item that passes does not clear the others.
+  * State absences as findings: what record, value, dimension, rating, property or study was looked
+    for and is not on file, and what threshold a standard does not set. Where the files cannot
+    support a value, say it cannot be evaluated from the files; an estimate from outside data is
+    at most a labelled aside, never the answer.
+  * Compare every record that states the same fact (narrative against data tables, calculation
+    against drawing revision block, submitted against actually installed / as-found equipment,
+    dates, addressees) and report each mismatch with both values and both sources. What is installed
+    is what the field evidence shows (photos, nameplates, inspection notes, serial records), not
+    what the application or submittal says. Check who had to be notified, sign or witness against
+    who actually was.
+  * When you find a premise wrong (a geometry, level, load, source, material, reference test), write
+    the full chain in plain sentences: the premise as submitted; what the record shows is true at
+    this location, with its value and the arithmetic behind it; that the submitted premise is
+    rejected; and every downstream check or value that falls because it took its input from it.
+    Rejecting those checks on some other ground does not say this.
+  * A reference value (curve, test, limit, approval) counts only for the material, source, location
+    and revision it was made for. If the record does not tie it to the thing being judged, say the
+    two are different (or not shown to be the same), leave the criterion UNDETERMINED, name the new
+    determination needed, and hold the dependent item open. Do not go on to evaluate against the
+    unrelated value, even labelled provisional or contingent.
+  * For each rule you rely on say whether it applies here, yes or no, and why; and whether a
+    decision needs escalation, yes or no. Refer to a person only what the documents reserve to
+    them. If the documents settle a point, settle it.
+  * Where an approval, determination or verification is outstanding, the activity that depends on
+    it is not committed, released or closed: say so, and say which activity is held (including
+    downstream work by others). A list of items that can be released NOW contains only items with
+    nothing outstanding -- if none qualifies, state that the list is empty.
+  * Give comparisons both ways (difference and ratio, from unrounded inputs), and say which
+    allowances (contingency, overhead, rounding, multipliers) are and are not in a figure.
+  * Instructions on scope (what to price, flag, carry, leave alone) are rules: apply them literally.
+    "Flag only where nothing matches" means a near match is not a match, and a flagged item is not
+    also priced; make no change the instructions do not call for.
 - Regenerate every deliverable from one final script run so all files agree; counts and totals
   that appear in more than one file must be identical.
 - Write each deliverable exactly where, with the name and in the format the instruction asks,
@@ -295,6 +347,17 @@ Review procedure:
    - For specification/document deliverables: every unresolved [choice] or blank, editor note,
      cross-reference outside the project manual, missing required code, forbidden citation, and
      every applicable project requirement not stated in the section with its value is HARD.
+   - For memos, reviews, dispositions, packages and estimates: from the request and the governing
+     procedure, list every question asked and every enumerated item / required field, then find the
+     sentence that answers each. HARD: an item with no determination of its own; an item called "not
+     applied" or passed although its input is not on file (it is inconclusive, and the procedure's
+     consequence follows); a missing statement that a record or value is not on file; a call that is
+     hedged or referred to someone although the documents settle it; anything released, closed or
+     committed while an approval it depends on is outstanding; a value taken from outside the files
+     where they cannot support one; two records that disagree without both values being reported;
+     equipment identified from a submittal where field evidence shows otherwise; a scope
+     instruction not applied literally. Re-derive the overall disposition yourself from the
+     procedure before reading theirs, and say if it differs.
    Do not just reproduce the engineer's model: where your numbers agree with theirs, ask whether
    you both used the same questionable convention, and test the alternative the documents state.
 3. If a deliverable is a register/list of constraints or requirements, compare it with your list
@@ -304,9 +367,9 @@ Review procedure:
    product properties; project criteria) -- list each missing input as HARD. Run
    plephys.docs.register.validate_register and register_coverage on it (see the system notes):
    list every WRONG row you confirm by reading the clause (thousands separators, numbers the
-   clause does not state, clauses the document does not have), every value cell carrying more
-   than the one governing value of its clause (trim it), rows that re-cite a clause or list
-   repeated elements while governing clauses go uncited (merge them -- the row cap binds), every
+   clause does not state, clauses the document does not have), every value cell holding a design
+   result instead of the numbers its clause prints, every normative clause of a document in use that
+   binds the scope and has no row of its own (a parent or sibling citation does not count), every
    run of rows listing repeated elements one by one (collapse them unless each element's own value
    governs a check), every key column (class, id, code, mark) whose entries are not the exact
    tokens of the source,
@@ -336,6 +399,21 @@ about {minutes} minutes; keep the deliverables in a valid, complete state at all
 <findings>
 {findings}
 </findings>
+
+A hard limit is never settled by argument. If the reviewer, or your own model, finds that a hard limit
+is exceeded -- or is cleared by less than about 1 percent -- under any reading, data treatment or
+estimate the documents could support, change the design so it passes under BOTH your reading and
+theirs, with margin: another route, size, quantity, setpoint, sequence or paid-for option the
+deliverable files record. Do this even when you believe your reading is the right one and even though
+it costs somewhat more; one failed hard limit voids the whole item, while the extra cost only trims
+its score. Reported values still follow the documents' own definition. These do NOT resolve such a
+finding: a contingency or monitoring step in the narrative, a cost quoted for a measure you did not
+adopt, a sensitivity note, a recommendation that someone rule on it. Keep the original design only if
+no permitted change passes both readings, and then say so. Before you finish, print the margin of
+every hard limit for every item and check that none is left on a hair.
+
+For findings about written determinations, change the sentence that carries the call; do not add a
+caveat elsewhere and leave the call as it was.
 
 End with a short summary of what you changed and the final key results."""
 
@@ -443,6 +521,15 @@ def limit_reset_wait(text: str | None, now: datetime.datetime | None = None) -> 
     return (reset - now).total_seconds() + 60
 
 
+THROTTLE_RE = re.compile(r"\b(429|529)\b|rate.?limit|overloaded|usage limit|weekly limit", re.I)
+
+
+def throttled(r: dict[str, Any]) -> bool:
+    """The run ended because the model endpoint refused for load / quota, not because of the work."""
+    return bool(r["is_error"] and isinstance(r["result"], str) and len(r["result"]) < 600
+                and THROTTLE_RE.search(r["result"]))
+
+
 def minutes(session: taskbridge.Session, stop_before: float) -> str:
     left = session.time_left()
     return "unlimited" if left is None else str(max(1, int((left - stop_before) // 60)))
@@ -470,7 +557,7 @@ class Runner:
                   label: str, tools_off: list[str], keep_answer: bool = True) -> dict[str, Any]:
         """One Claude Code session (resuming `sid` if given), retried/resumed on errors."""
         r: dict[str, Any] = {}
-        attempt = 0
+        attempt = throttles = 0
         while attempt < MAX_RUNS:
             left = self.session.time_left()
             if left is not None and left < stop_before + 120:
@@ -522,6 +609,19 @@ class Runner:
                 if sid:
                     prompt = RESUME
                 continue
+            if throttled(r):            # rate limit without a stated reset: back off, keep the attempt
+                wait = min(60 * 2 ** throttles, 900)
+                throttles += 1
+                if (left is None and throttles > 40) or \
+                        (left is not None and left < stop_before + wait + 300):
+                    await self.session.log(f"claude {label}: still rate limited at the end of the budget")
+                    break
+                await self.session.log(f"claude {label}: rate limited, retry in {wait} s")
+                await asyncio.sleep(wait)
+                if sid and (r["tools"] or r["texts"] or prompt == RESUME):
+                    prompt = RESUME
+                continue
+            throttles = 0
             if not sid or (left is not None and left < stop_before + BACKOFF_SEC + 300):
                 break
             await asyncio.sleep(BACKOFF_SEC * (attempt + 1) if r["tools"] == 0 else 10)

@@ -239,7 +239,7 @@ def test_register_validation(corpus):
 
 def test_row_caps_warn(corpus):
     rc = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1, 4.2, 4.3, 5.1", "")], corpus).checks[0]
-    assert rc.verdict == "warn" and any("clauses" in w for w in rc.warnings)
+    assert rc.verdict == "wrong" and any("clauses" in w for w in rc.problems)
 
 
 def test_register_coverage_lists_uncited_requirements(corpus):
@@ -262,9 +262,9 @@ def test_thousands_separator_is_wrong(corpus, tmp_path):
 
 
 def test_multi_number_value_warns(corpus):
-    one = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph")], corpus).checks[0]
+    one = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph")], corpus, single_value=True).checks[0]
     assert not any("numbers in the value" in w for w in one.warnings)
-    many = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph; 0.85; 3")], corpus).checks[0]
+    many = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph; 0.85; 3")], corpus, single_value=True).checks[0]
     assert any("3 numbers in the value" in w for w in many.warnings)
     off = validate_register([RegisterRow("S-CRIT-01 Rev 3", "4.1", "115 mph; 0.85")], corpus,
                             single_value=False).checks[0]
@@ -628,3 +628,16 @@ def test_register_coverage_report_format_and_unknown_document(corpus):
     assert cov and cov.format().startswith("coverage:")
     with pytest.raises(ValueError):
         register_coverage([], corpus, documents=["No Such Document 99"])
+
+
+def test_coverage_needs_the_clause_itself_and_draft_covers_it(corpus):
+    from plephys.docs.register import draft_register, register_coverage
+    full = register_coverage([], corpus)
+    deep = next(o for o in full if "." in o["clause"])
+    parent = deep["clause"].rsplit(".", 1)[0]
+    left = register_coverage([RegisterRow(deep["document"], parent, "")], corpus)
+    assert any((o["document"], o["clause"]) == (deep["document"], deep["clause"]) for o in left)
+    rows = draft_register(corpus)
+    assert len(rows) == len(full) and all(r.clause for r in rows)
+    assert not register_coverage(rows, corpus)
+    assert not any("numbers in one row" in p for c in validate_register(rows, corpus).checks for p in c.problems)
