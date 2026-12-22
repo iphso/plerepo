@@ -159,6 +159,10 @@ How to work:
   hazardous, seismic, accessible) take that condition's own product, listing, assembly, cover,
   spacing and separation rules from the specs and codes: list the conditions per item and apply
   each rule to every item it touches before counting or pricing.
+- Every component you place or price is one the documents permit for THAT location and duty (approved
+  products, assembly types, terminations at line ends and changes of direction, support types), at
+  the spacing given for that exact product: build a table of item -> permitted option -> clause ->
+  required spacing / rating -> yours, and check every row.
 - Columns that name something from a source (a class / crew position, item / equipment / panel /
   zone id, code, mark, classification) hold the EXACT token the source uses -- LINEMAN, not
   "Lineman / cable splicer": graders join tables on them, and a paraphrased key makes every value
@@ -260,6 +264,16 @@ How to work:
     two are different (or not shown to be the same), leave the criterion UNDETERMINED, name the new
     determination needed, and hold the dependent item open. Do not go on to evaluate against the
     unrelated value, even labelled provisional or contingent.
+  * When the procedure lets a figure or result be given only after some confirmation (current state,
+    a study, a survey) and that confirmation is not on file, withhold it: say it is withheld and
+    pending what. A figure you derived yourself, a "maximum", or a fit / no-fit result put in its
+    place is the same commitment; if shown at all it is labelled illustrative, and every section,
+    record note and letter keeps the same pending status. Give each follow-up an owner in the record
+    the request is about, not only in a new one.
+  * Correction and change packages: use the numbering, designator and revision-mark conventions of
+    the existing set for anything added; carry every consequence of the change into scope, cost and
+    time (each affected sheet, marking / reissue effort, each day of delay the schedule logic gives);
+    and account for every comment, instruction and bulletin on file by its number.
   * For each rule you rely on say whether it applies here, yes or no, and why; and whether a
     decision needs escalation, yes or no. Refer to a person only what the documents reserve to
     them. If the documents settle a point, settle it.
