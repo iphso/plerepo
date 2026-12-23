@@ -1,0 +1,24 @@
+I checked all eight findings against the source documents and all eight were right, so I fixed each one. The disposition is unchanged: Item 051 is **NOT VERIFIED** and its status stays **Open**. I regenerated the memo in a single run; all 88 checks pass on a fresh re-open, and it renders to 17 pages.
+
+| # | Finding | What the records show | What changed in the memo |
+|---|---|---|---|
+| 1 | 6.32 in mixed two bases | CB-GEO-007 Sheet 2 states the 900 psf at the "interior mid-block point", which is beneath no footing. | The two "F-C6 total" rows and the 6.32 in are gone. The 1.0 in limit is now compared with consolidation alone: 5.42 in, 4.42 in over the limit. An illustrative F-C6 total is given on one basis: 6.78 + 0.90 = 7.68 in. |
+| 2 | Spec Art. 3.6.C applied outside its scope | 3.6.C applies only "Where settlement monitoring points are shown on the Drawings". S-101 (plan and legend), S-201 and S-310 show none; S-101 only refers to the project monitoring plan. | 3.6.C is now "No". Articles 3.6.A, B and C are quoted in full, including their scope conditions. Finding 7.8 is rewritten. Requirements R7 and R8 now rest on the S-101 note, the Art. 3.6.B monitored-settlement test and Minutes item 26.7.1. "Immediate report under 3.6.C" is deleted, and the 7-day reading interval is labelled as my recommendation. |
+| 3a | Atterberg limits | The lab's B-08 U2 sheet gives LL 40 / PI 20. The index test data give LL 41 / PI 21, although its cover note A40 says the limits are common to both reports. | Both values are now reported in conflict item 11 and in the applicability table. |
+| 3b | Sample elevations | By tube depth, B-06 U3 sits at El. 728.1–725.6; its stated "nominal El. 729.5" is 1.4 ft above its own tube. B-08 U2 sits at El. 731.1–728.6. CB-GEO-007's 727.5 and 731.0 fall inside these intervals. | Conflict item 9 is now "unresolved" instead of "transcription error"; design parameters are unaffected. |
+| 4 | Alternative σ'0 cases mixed two methods | Recomputed each case both ways. | New table. Using the GIR equation (Cc only), σ'0 of 1,850 / 1,900 / 1,685 / 1,810 psf gives 5.42 / 5.30 / 5.86 / 5.52 in. With a recompression segment first: 5.12 / 5.30 / 4.47 / 4.96 in. |
+| 5 | Water content and e0 | Index cover note A40 explains the water-content difference (separate trimmings, at different levels). The lab sheets' own γd and Gs give e0 of 0.911 and 0.898, not the 0.92 reported. | The 6.00 in case is dropped and the water-content difference is no longer called a conflict. The e0 mismatch is now conflict item 10: Sc becomes 5.45 / 5.49 in, at most 1.2% higher. The GIR's 0.92 governs. |
+| 6 | Schedule references | The hold-point entry is #3, on worksheet row 5. | Now cited as "SCHEDULE #3 (row 5), #5 (row 7)". |
+| 7 | Placement extent | The register cover says "Block A/B". The Level-3 rebar shop drawings run the east–west bars across Grids 1–8, which include Block C. The pre-pour inspection places "Part 1" over the whole podium. No construction joint is shown. | Finding 9, Section 5.3 item 3 and new conflict item 15 now say that, as detailed, the placement extends over Block C and is held under Art. 3.6.B. A Block A/B-only placement needs the Part 1 extent defined in writing by Rowan Bay (Steven Kendrow) and any joint reviewed by Gregory Nash under Spec 03 30 00 Art. 3.4.A. The release decision stays with Adrian Vance. I added that spec as document D24 and as new missing-record item q. |
+| 8 | t50 rounding | 0.197 × 81 / 0.04092 = 390 days. | Now 390 days; t90 is still 1,679 days. |
+
+None of the reviewer's points needed a requirements list beyond the memo itself. The missing requirements (full Art. 3.6.B/C text, the S-101 monitoring note, Spec 03 30 00 Art. 3.4.A, index cover note A40) are now in Section 3.1 and the applicability table.
+
+**Final key results:**
+- **Total settlement:** consolidation alone at 900 psf is 5.42 in against the 1.0 in limit. Every alternative reading still exceeds 1.0 in by more than 3 in, so no result is close to a limit.
+- **Stress and differential:** the 900 psf is not substantiated. Differential settlement has not been evaluated; my illustrative check reaches 1.60 in against 0.5 in.
+- **Monitoring:** MP-7 reads 0.61 in (61% of the total limit) and the rate is not decreasing; the largest adjacent difference is 0.23 in (46%).
+- **Spec Art. 3.6.B is triggered:** the structural engineer must be notified in writing, and no load may be added to Block C until he issues a written disposition.
+- **Release:** the list of work that can be released now is empty. The 07/22/2026 placement as detailed bears on Block C and is held.
+
+The memo is still at `/filesystem/Thelbridge_Verification_Memo_Item051_BlockC.docx`, dated 07/20/2026, with the signature line left blank for Rahul Nimkar to sign.
