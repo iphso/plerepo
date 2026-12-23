@@ -162,6 +162,16 @@ _SET_ASIDE = re.compile(r"(?i)set aside|superseded|cancell?ed|withdrawn|not used
 _THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])")
 
 
+_EVALUATED = re.compile(r"(?i)\bevaluated for this project\b")
+_LOOSE_ID = re.compile(r"\b[A-Za-z]{1,6}-[A-Za-z0-9]{1,4}(-[A-Za-z0-9]{1,3})?\b|\b\d{2}[ .\-]\d{2}[ .\-]\d{2}\b"
+                       r"|\b(?:19|20)\d{2}\b")
+
+
+def _loose_numbers(text) -> int:
+    """Digit runs in free text as a grader's plain regex counts them (years, hyphenated ids dropped)."""
+    return len(re.findall(r"\d*\.?\d+(?:[eE][-+]?\d+)?", _LOOSE_ID.sub(" ", str(text or ""))))
+
+
 def _numbers_in(value) -> int:
     vals = value if isinstance(value, (list, tuple)) else [value]
     n = 0
@@ -247,10 +257,14 @@ def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: 
         rc.verdict = "wrong"
         rc.problems.append("thousands separator in " + ", ".join(seps[:3]) + " (graders split it into two "
                            "numbers: write " + seps[0].replace(",", "") + ")")
-    nnum = _numbers_in(value)
+    # graders count the numbers of the value AND of the requirement text (coordinates, exponents,
+    # formula constants, element ids such as W07 included), so both cells share one budget
+    nval, ntext = _numbers_in(value), _loose_numbers(getattr(row, "requirement", None))
+    nnum = nval + ntext
     if nnum > max_numbers:
         rc.verdict = "wrong"
-        rc.problems.append(f"{nnum} numbers in one row (cap {max_numbers}): keep the clause's governing ones")
+        rc.problems.append(f"{nnum} numbers in one row (cap {max_numbers}; {nval} in the value, {ntext} in the "
+                           "requirement text): keep the clause's governing ones, word the requirement without numbers")
     elif single_value and _numbers_in(row.value) > 1:
         # graders compare a row's numbers with the value the clause sets; extra constants, formulas
         # and side values are the commonest way a correct citation becomes a wrong row
@@ -261,7 +275,10 @@ def check_row(corpus: Corpus, row: RegisterRow, index: int = 0, *, max_clauses: 
         rc.value_check = vc
         if not vc.ok:
             bad_nums = [t for t, f in vc.numbers if f is None]
-            if bad_nums:
+            if bad_nums and _EVALUATED.search(str(getattr(row, "requirement", None) or "")):
+                rc.warnings.append("evaluated for this project (not printed in the clause): "
+                                   + ", ".join(map(str, bad_nums))[:120])
+            elif bad_nums:
                 rc.verdict = "wrong"
                 rc.problems.append("number not in cited clause: " + ", ".join(map(str, bad_nums))[:120])
             else:   # graders judge numbers; words the clause does not use only weaken the match

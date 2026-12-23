@@ -125,9 +125,17 @@ How to work:
   clause with its own numbers are neutral at worst, so do not thin the register for "precision".
   What makes a row WRONG is a number the clause does not state, a superseded or foreign document, a
   clause the document does not have, or a row carrying more than 3 clauses, 8 numbers or one
-  document. The value cell therefore holds the governing numbers the clause itself prints (limit,
-  factor, rate, quantity -- up to a handful, as written), never your design's results (computed
-  loads, capacities, chosen sizes, ratios): those belong in the calculations. Write the
+  document. Numbers are counted over the value AND the requirement text together, so word the
+  requirement without numbers, formulas, coordinates or element ids (those go in the items column).
+  The value cell holds the governing value the clause sets for this scope, with its name ("Omega_0 =
+  2.5"): the limit, factor, rate, quantity or product name as printed, the applicable table row's
+  figure -- never a bare topic word ("cap", "table") where the clause gives a number, and never your
+  design's results (member demands, capacities, chosen sizes, ratios).
+  When a clause only gives a formula, a reduction or a selection, ALSO file one extra row at that
+  same clause for the resulting PROJECT parameter, requirement starting "Evaluated for this project:"
+  and the single evaluated number as value (a coefficient after its reduction, a period, a response
+  or anchorage coefficient, a tributary weight, an as-built dimension after a correction). These are
+  code / site parameters every later check uses, at most about a dozen, not design results. Write the
   register from your own reading, then find what you skipped with plephys.docs.draft_register(c,
   rows=mine, documents=[...]): one draft row per clause you do not cite yet, project documents
   first; keep every one that binds this scope (reword it, set its governing value), drop the rest,
@@ -141,7 +149,8 @@ How to work:
   schedule / table / entity set covers them; give an element its own row only where its own value
   governs a check. Cite a clause the document actually has (section, note, table / schedule row,
   drawing note); where a governing position, height or count exists only in a model file, cite the
-  model with the entity name / tag (or property set) as the clause. validate_register reports the
+  model once per property set or entity class (Pset_..., the wall / opening class), with the tags in
+  the items column: a tag, a scenario id or a survey point is not a clause. validate_register reports the
   row budget, rows that re-cite a clause and runs of rows enumerating repeated elements (collapse
   those).
   Rules without numbers (zoning, opening, attachment, detailing, procurement rules) need their own
@@ -274,8 +283,17 @@ How to work:
     the existing set for anything added; carry every consequence of the change into scope, cost and
     time (each affected sheet, marking / reissue effort, each day of delay the schedule logic gives);
     and account for every comment, instruction and bulletin on file by its number.
-  * For each rule you rely on say whether it applies here, yes or no, and why; and whether a
-    decision needs escalation, yes or no. Refer to a person only what the documents reserve to
+  * Every row of a disposition, status or review log must agree with itself and with every list
+    built from it. An item that directs nothing here (wrong author or scope, superseded basis,
+    undated, or already closed or decided in an earlier review and not reopened) is not a valid
+    driver: its status says so, its ground is stated, it appears in every list of items ruled out,
+    and its change-type field is none. A field that describes a change (type, sheets, quantity) is
+    filled only where a change is actually made; a declined item makes none.
+  * Rules often differ by state (before / after issue, advertised / not, new / existing): find the
+    numbering, marking and paperwork rule for the state each item is really in, not the default.
+  * For each rule you rely on say whether it applies here, yes or no, and why -- read the scope the
+    rule itself states (end use, audience, project type, phase) and do not extend it to work it does
+    not name; and whether a decision needs escalation, yes or no. Refer to a person only what the documents reserve to
     them. If the documents settle a point, settle it.
   * Where an approval, determination or verification is outstanding, the activity that depends on
     it is not committed, released or closed: say so, and say which activity is held (including
@@ -372,6 +390,13 @@ Review procedure:
      equipment identified from a submittal where field evidence shows otherwise; a scope
      instruction not applied literally. Re-derive the overall disposition yourself from the
      procedure before reading theirs, and say if it differs.
+     Over-caution is as wrong as over-claiming: also HARD is a call the record supports that was
+     turned into "inconclusive", "conditional" or "refer to someone", or a rule applied outside the
+     scope it states for itself. Do not ask for a downgrade merely because more records could exist;
+     name the documented requirement whose required input is missing.
+   - For registers, dispositions and logs: check each row against itself (status, ground, response,
+     change type, sheets, closure) and against every list and total derived from it. An item that
+     directs no change but is marked valid, or carries a change type, is HARD.
    Do not just reproduce the engineer's model: where your numbers agree with theirs, ask whether
    you both used the same questionable convention, and test the alternative the documents state.
 3. If a deliverable is a register/list of constraints or requirements, compare it with your list
@@ -414,20 +439,39 @@ about {minutes} minutes; keep the deliverables in a valid, complete state at all
 {findings}
 </findings>
 
-A hard limit is never settled by argument. If the reviewer, or your own model, finds that a hard limit
-is exceeded -- or is cleared by less than about 1 percent -- under any reading, data treatment or
-estimate the documents could support, change the design so it passes under BOTH your reading and
+First sort the findings. (a) A limit on a continuous result (concentration, load, flow, deflection,
+clearance, annual use) that the design may exceed. (b) A fact or reading: a count, an identification,
+a classification, which note or addendum applies, how many of a part, a conclusion in a memo.
+
+For (b) the reviewer has no more authority than you. Go back to the source (re-open the sheet, re-read
+the exact sentence) and keep your answer unless the document's own words or marks show it wrong; quote
+them when you change it. A deliberate reading you already reasoned out is not overturned because
+another one is possible, and two readings are never averaged, added together or split.
+
+For (a) a hard limit is not settled by argument. If the reviewer, or your own model, finds that a hard limit
+is exceeded -- or is cleared by less than about 1 percent -- under a method or data treatment the
+documents support, change the design so it passes under BOTH your reading and
 theirs, with margin: another route, size, quantity, setpoint, sequence or paid-for option the
-deliverable files record. Do this even when you believe your reading is the right one and even though
+deliverable files record. Do this even though
 it costs somewhat more; one failed hard limit voids the whole item, while the extra cost only trims
-its score. Reported values still follow the documents' own definition. These do NOT resolve such a
+its score. This does not apply where the rule itself fixes a discrete size or an exact ratio (a
+standard rating, a table row, a minimum number of sets, "not less than" met exactly by a catalogue
+value): meeting it exactly complies, and going a size up is over-provision that is penalised too.
+When the limit competes with a "close to the best achievable" requirement, judge each reading on its
+own terms: a reading that tightens the limit also lowers the best design achievable under it, so
+search again for the best design that is feasible under the stricter reading and compare with THAT
+one, never with the optimum of the looser reading. "No design passes both" is only shown by such a
+search. A limit exceeded under a supported reading outranks a small shortfall from the best. Reported values still follow the documents' own definition. These do NOT resolve such a
 finding: a contingency or monitoring step in the narrative, a cost quoted for a measure you did not
 adopt, a sensitivity note, a recommendation that someone rule on it. Keep the original design only if
 no permitted change passes both readings, and then say so. Before you finish, print the margin of
 every hard limit for every item and check that none is left on a hair.
 
 For findings about written determinations, change the sentence that carries the call; do not add a
-caveat elsewhere and leave the call as it was.
+caveat elsewhere and leave the call as it was. The both-readings rule above is for designs, not for
+these: when the documents settle a question, keep the definite answer. Weaken a call to inconclusive,
+conditional or "needs a decision" only when you can cite the documented requirement and the specific
+input it needs that is not on file.
 
 End with a short summary of what you changed and the final key results."""
 

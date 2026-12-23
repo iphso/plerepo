@@ -19,7 +19,8 @@ def test_polygon_area_units():
     assert r["centroid"] == [50, 25]
     sq = [[0, 0], [660, 0], [660, 66], [0, 66]]  # 43560 sq survey ft = 1 acre exactly
     a = gs.polygon_area(sq, "survey_foot")
-    assert mag(a["area_acre"], "acre") == pytest.approx(1.0, rel=1e-12)
+    # pint >= 0.26 may define the acre on the international foot (4 ppm smaller)
+    assert mag(a["area_acre"], "acre") == pytest.approx(1.0, rel=1e-5)
     assert mag(a["area_m2"], "m**2") == pytest.approx(43560 * (1200 / 3937) ** 2)
     with pytest.raises(UnitsError):
         gs.polygon_area(sq, "acre")
